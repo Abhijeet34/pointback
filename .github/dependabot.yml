@@ -14,6 +14,8 @@ updates:
     commit-message:
       prefix: "chore"
       include: scope
+    cooldown:
+      default-days: 7
     groups:
       # One pull request through one CI run, rather than five. These actions
       # move together.
@@ -31,6 +33,8 @@ updates:
     commit-message:
       prefix: "chore"
       include: scope
+    cooldown:
+      default-days: 7
     groups:
       # The runtime dependencies are separated from the toolchain because the two
       # carry different risk: one ships in the tarball, the other never leaves CI.
