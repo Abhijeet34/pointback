@@ -8,7 +8,7 @@ Each section below is the text `AGENTS.md` carried under the same heading before
 
 ## Working here
 
-- `npm run check` is the whole gate; `README.md` explains what each step is and why.
+- `npm run check` is the whole gate; `docs/how-to/develop.md` explains what each step is and why.
 - Dependency direction for `src/` is the layer list in `scripts/check-deps.js`; add a new module to a layer there or the check fails.
 - The product name is a parameter: `package.json` `name`, derived through `src/identity.js`; never write it as a literal under `src/`.
 - A review has a bounded lifecycle.
@@ -182,7 +182,7 @@ Each section below is the text `AGENTS.md` carried under the same heading before
   A leaked child keeps Node's event loop open after the suite has its verdict, so `npm test` also carries `--test-force-exit`; `--test-timeout` alone does not close a handle (measured on Node 24.11.1: a file leaking a child ran until killed from outside, force-exit ended the same run in 0.13 s).
 - The browser suite says on stdout which of the two it did, `browser suite: running against <path>` or `browser suite: SKIPPED`, and CI lifts that line into the job summary.
   A skip needs an explicit `<PREFIX>BROWSER=none`; finding no browser at all fails.
-- The mark is one geometry in two places, `src/browser/icon.svg` for the tab and the same paths inlined in `chrome.html` for the header; `README.md`, "Develop", says how `icon-32.png` is regenerated when the SVG changes.
+- The mark is one geometry in two places, `src/browser/icon.svg` for the tab and the same paths inlined in `chrome.html` for the header; `docs/how-to/develop.md` says how `icon-32.png` is regenerated when the SVG changes.
   Neither file may contain the product name (`test/identity.test.js`).
 - Windows is a supported platform and several things in this tree exist only because it is.
   Never use `new URL(...).pathname` as a filesystem path: it yields `/D:/a/...` there, which is why the daemon never started and why `npm run deps` and the release preflight both exited 0 having checked nothing; `fileURLToPath` is the only correct form.
@@ -340,7 +340,7 @@ Each section below is the text `AGENTS.md` carried under the same heading before
   A start on a private directory now runs one icacls per directory, a read: the CLI one, the daemon two (the directory and `sessions/`), where each ran twice that; `test/helpers/count-icacls.js` counts them for "an open on Windows only reads the ACL of a state directory that is already private" in `test/cli.test.js`.
   Known limit: icacls does not print whether a DACL is protected, so a directory carrying only this user's entry with inheritance re-enabled under a parent that passes down nothing reads as private; a parent that passes down any entry shows it as `(I)`, and the grant runs.
   Doing it once per directory rather than per start would drop the re-tightening the test above pins.
-- The chrome is the house design system's components (`hw-btn`, `hw-switch`, `hw-popover`, `hw-dialog`, `hw-note`, `hw-pin`, `hw-textarea`) laid out by `src/browser/chrome.css` with `--hw-*` roles and rem scales only, vendored byte for byte with Archivo, IBM Plex Mono and Literata (the rendered Markdown page's reading face) into `src/browser/house/` and pinned by commit and SHA-256 in `pin.json` (`README.md`, "Develop").
+- The chrome is the house design system's components (`hw-btn`, `hw-switch`, `hw-popover`, `hw-dialog`, `hw-note`, `hw-pin`, `hw-textarea`) laid out by `src/browser/chrome.css` with `--hw-*` roles and rem scales only, vendored byte for byte with Archivo, IBM Plex Mono and Literata (the rendered Markdown page's reading face) into `src/browser/house/` and pinned by commit and SHA-256 in `pin.json` (`docs/how-to/develop.md`).
   Never edit those files, give the chrome a colour that is not a role, or a size that is not rem: move the pin with `node scripts/sync-house.js <halderworks-design checkout>`.
   `test/house.test.js` refuses a drifted vendored file by its pin digest.
   A house component sets `display` on itself, which beats `[hidden]`, so `chrome.css` and the SDK's pin sheet each restore `[hidden]`; the pin test caught that one.
@@ -361,7 +361,7 @@ Each section below is the text `AGENTS.md` carried under the same heading before
   The wrapper removes the page's frame rather than navigating it to about:blank, since navigating leaves the page able to take the focus until about:blank commits, and its answer names the request it answers, so an answer to an earlier unload never hands a later note the focus (`unload` in `src/browser/wrapper.js`).
   The frame is covered with `visibility: hidden` rather than `hidden`, so it keeps the box the card is placed by.
   `test/fixtures/focus-calls.html` reports each key the page receives to the console, which the test process records, because a removed frame's own window takes any count kept in it.
-- The page outline the SDK sends with every batch is capped in characters at both ends (`MAX_OUTLINE_CHARS` in `src/browser/sdk.js`, `structureChars` in `src/limits.js`) because it lands in an agent's context window; `pointback poll` repeats it only when it changed, by the digest the poll cursor keeps (`outline` in `src/state-dir.js`), and `README.md` carries the measured before and after.
+- The page outline the SDK sends with every batch is capped in characters at both ends (`MAX_OUTLINE_CHARS` in `src/browser/sdk.js`, `structureChars` in `src/limits.js`) because it lands in an agent's context window; `pointback poll` repeats it only when it changed, by the digest the poll cursor keeps (`outline` in `src/state-dir.js`), and `docs/reference/cli.md` carries the measured before and after.
 
 ## Delivery
 
