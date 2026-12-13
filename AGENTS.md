@@ -5,7 +5,7 @@ Rules almost every agent session here needs, each with a pointer to the file tha
 
 ## Working here
 
-- `npm run check` is the whole gate (`README.md`, "Develop"); run it from an ordinary shell, because the browser suite binds a unix socket and `fs.watch` fails with `EMFILE` under a sandbox that denies `AF_UNIX` bind.
+- `npm run check` is the whole gate (`docs/how-to/develop.md`); run it from an ordinary shell, because the browser suite binds a unix socket and `fs.watch` fails with `EMFILE` under a sandbox that denies `AF_UNIX` bind.
 - A new `src/` module joins a layer in `scripts/check-deps.js`.
 - The product name comes from `package.json` through `src/identity.js`; never write it as a literal under `src/`.
 - `skills/pointback/SKILL.md` is the agent-facing CLI contract and ships outside the npm package; change it with any command, flag or field it names.
