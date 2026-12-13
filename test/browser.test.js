@@ -8633,11 +8633,15 @@ test(
   },
 );
 
-/** A private copy of this repository's README.md, the Markdown a reviewer is most often handed. */
+/**
+ * A private copy of a README, the Markdown a reviewer is most often handed. A frozen copy in
+ * test/fixtures, never the live README.md, so a change to the repository's front page cannot
+ * move the headings, lines and loads these tests count.
+ */
 function copyOfReadme() {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-md-"));
   const file = join(dir, "README.md");
-  const source = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const source = readFileSync(new URL("fixtures/readme.md", import.meta.url), "utf8");
   writeFileSync(file, source);
   return { file, source };
 }
