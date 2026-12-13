@@ -1,4 +1,4 @@
-# pointback
+# <picture><source media="(prefers-color-scheme: dark)" srcset=".github/brand/header-dark.svg"><img alt="pointback" src=".github/brand/header-light.svg"></picture>
 
 Comment on elements of an HTML or Markdown page; your coding agent gets the exact selector.
 
