@@ -1733,6 +1733,9 @@ test("the commands an agent is told to run next name the file as a shell takes i
   const own = isolatedEnv();
   for (const [named, word] of [
     ["my plan.md", process.platform === "win32" ? '"my plan.md"' : "'my plan.md'"],
+    ["~plan.md", process.platform === "win32" ? '"~plan.md"' : "'~plan.md'"],
+    // As in the short name Windows gives a long folder, C:\Users\RUNNER~1.
+    ["plan~1.md", "plan~1.md"],
     ["-d.md", "./-d.md"],
     ["plan.md", "plan.md"],
   ]) {

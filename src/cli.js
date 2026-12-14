@@ -342,13 +342,14 @@ function whole(key, value, min, max) {
 
 /**
  * A path as one word of a shell command, for an agent that runs what it is told: quoted when it holds
- * anything but plain path characters, and never starting with a dash, which reads as an option. Windows
+ * anything but plain path characters, and never starting with a dash, which reads as an option. A `~`
+ * is one of them anywhere but first, where a shell reads a home: Windows short names hold it. Windows
  * takes double quotes in both its shells, and no path there can hold one.
  */
 function shellWord(file) {
   const path = file.startsWith("-") ? `./${file}` : file;
   if (
-    /^[\p{L}\p{N}_@%+=:,./\\-]+$/u.test(path) &&
+    /^(?!~)[\p{L}\p{N}_@%+=:,./\\~-]+$/u.test(path) &&
     (process.platform === "win32" || !path.includes("\\"))
   )
     return path;
