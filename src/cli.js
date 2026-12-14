@@ -84,8 +84,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     throw new Error("--root applies only when opening a review");
 
   if (command === "server") {
-    const port = Number(env("PORT") ?? 0);
-    const idleMs = Number(env("IDLE_MS") ?? limits.idleShutdownMs);
+    const { port, idleMs } = serverEnv();
     const started = await serve({ stateDir: dir, port, idleMs, onIdle: () => process.exit(0) });
     // Exit 0: the CLI that spawned this start waits for whichever daemon holds the directory, and
     // starts another when none does.
@@ -125,11 +124,19 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
 
   const file = operands[0];
   if (!file) throw new Error(`${command} needs a file argument`);
+  const extra = operands.slice(command === "reply" ? 2 : 1);
+  if (extra.length > 0)
+    throw new Error(
+      `${command} takes one file, and was also given ${extra.join(" ")}: quote a path that has spaces in it`,
+    );
+  // The file as the agent has to type it in the commands it is told to run next.
+  const typedFile = shellWord(file);
   // A malformed reply or wait, or a file no review shows, is refused before a daemon is started for it.
   const reply = command === "reply" ? replyArgs(operands[1], values) : undefined;
   const typed = command === "poll" ? pollTimeout(values["timeout-ms"]) : undefined;
   const refusal = command !== "open" && existsSync(file) && unreviewable(resolve(file));
   if (refusal) throw new Error(refusal);
+  serverEnv();
   const server = await ensureServer(dir);
 
   if (command === "open") {
@@ -144,21 +151,21 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     // A tab already showing the review gets the update itself; a second one would only split the reviewer.
     const shown = session.live === true;
     if (!ended && !shown && shouldOpenBrowser({ noOpen: values["no-open"] })) openBrowser(url);
-    const poll = `Run \`${name} poll ${file}\` and wait; it returns the reviewer's annotations as JSON.`;
+    const poll = `Run \`${name} poll ${typedFile}\` and wait; it returns the reviewer's annotations as JSON.`;
     // A stylesheet above the page's folder is the usual cause of a review that paints unstyled.
     const refused = session.outside ?? [];
     const one = refused.length === 1;
     const root =
       refused.length === 0
         ? ""
-        : `The page loads ${refused.join(", ")} from outside the folder the review serves, so it shows without ${one ? "it" : "them"}; run \`${name} ${file} --root <dir>\` with a folder that holds the page and ${one ? "that file" : "those files"}. `;
+        : `The page loads ${refused.join(", ")} from outside the folder the review serves, so it shows without ${one ? "it" : "them"}; run \`${name} ${typedFile} --root <dir>\` with a folder that holds the page and ${one ? "that file" : "those files"}. `;
     return print(
       stdout,
       JSON.stringify({
         session: { file: session.file, url, status: session.status },
         ...(refused.length > 0 && { refused_assets: refused }),
         next_step: ended
-          ? `The reviewer ended this review. Run \`${name} ${file} --reopen\` only if they asked for another round.`
+          ? `The reviewer ended this review. Run \`${name} ${typedFile} --reopen\` only if they asked for another round.`
           : shown
             ? `${root}The review is already open in the reviewer's browser, so no new tab was opened. ${poll}`
             : `${root}${poll}`,
@@ -192,11 +199,12 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   const cursor = readPollCursor(dir, canonical);
   const ack = cursor === undefined ? "" : `&ack=${cursor.uid}&epoch=${cursor.epoch}`;
   const query = `file=${encodeURIComponent(canonical)}${ack}`;
-  const requestMs = Number(env("POLL_REQUEST_MS") ?? limits.pollRequestMs);
-  if (!Number.isInteger(requestMs) || requestMs < 1 || requestMs > limits.pollRequestMs)
-    throw new Error(
-      `${envPrefix}POLL_REQUEST_MS must be an integer from 1 to ${limits.pollRequestMs}`,
-    );
+  const requestMs = whole(
+    "POLL_REQUEST_MS",
+    env("POLL_REQUEST_MS") ?? limits.pollRequestMs,
+    1,
+    limits.pollRequestMs,
+  );
   // A path with no file answers at once, with its last notes, gone, or no such file.
   if (existsSync(canonical)) print(stderr, `waiting for feedback on ${file}...`);
   // One long wait is a run of shorter requests: Node's fetch fails any request whose answer takes
@@ -243,14 +251,15 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
           "A prompt carrying `answers` is the reviewer's answer to the question you asked on that uid. ") +
       (result.session_ended
         ? "This was the last batch: the reviewer ended the review, so apply them, reply to each, and stop polling."
-        : `Apply them, reply to each, then run \`${name} poll ${file}\` again.`);
-    result.reply_with = `${name} reply ${file} <uid> --done | --declined | --question, with --message "..." for a reason or a question; the reviewer reads it on that note.`;
+        : `Apply them, reply to each, then run \`${name} poll ${typedFile}\` again.`);
+    result.reply_with = `${name} reply ${typedFile} <uid> --done | --declined | --question, with --message "..." for a reason or a question; the reviewer reads it on that note.`;
   }
   if (result.status === "ended") {
     result.next_step = "The review is over. Do not poll this file again unless the user asks.";
   }
-  print(stdout, JSON.stringify(result));
-  // Record the cursor only after the batch is on stdout: a crash before this redelivers, never drops.
+  // Record the cursor only after stdout has taken the batch: a crash before this, or a reader that has
+  // gone, redelivers, never drops.
+  await delivered(stdout, JSON.stringify(result));
   if (result.status === "feedback" && typeof receipt === "number")
     writePollCursor(dir, canonical, { uid: receipt, epoch, outline });
 }
@@ -289,7 +298,9 @@ function refused(canonical, file) {
     if (error.status === 404 && !existsSync(canonical))
       throw new Error(`no such file: ${canonical}`);
     if (error.status === 404 && error.message === "no such session")
-      throw new Error(`no review of ${file} is open: run \`${name} ${file}\` to open one`);
+      throw new Error(
+        `no review of ${file} is open: run \`${name} ${shellWord(file)}\` to open one`,
+      );
     throw error;
   };
 }
@@ -307,6 +318,57 @@ function printGone(stdout, file, answer) {
     }),
   );
   return 1;
+}
+
+/**
+ * What a server reads from its environment. Every command that can start one reads it first, so a bad
+ * value is refused by name rather than by a server that never comes up: Node fires a timer past
+ * 2^31-1 ms at once, so a 30-day idle time had the daemon exit as it started.
+ */
+function serverEnv() {
+  return {
+    port: whole("PORT", env("PORT") ?? 0, 0, 65_535),
+    idleMs: whole("IDLE_MS", env("IDLE_MS") ?? limits.idleShutdownMs, 1, 2 ** 31 - 1),
+  };
+}
+
+/** An environment variable's value as a whole number from `min` to `max`, or an error naming it. */
+function whole(key, value, min, max) {
+  const number = Number(value);
+  if (String(value).trim() === "" || !Number.isInteger(number) || number < min || number > max)
+    throw new Error(`${envPrefix}${key} must be an integer from ${min} to ${max}`);
+  return number;
+}
+
+/**
+ * A path as one word of a shell command, for an agent that runs what it is told: quoted when it holds
+ * anything but plain path characters, and never starting with a dash, which reads as an option. Windows
+ * takes double quotes in both its shells, and no path there can hold one.
+ */
+function shellWord(file) {
+  const path = file.startsWith("-") ? `./${file}` : file;
+  if (
+    /^[\p{L}\p{N}_@%+=:,./\\-]+$/u.test(path) &&
+    (process.platform === "win32" || !path.includes("\\"))
+  )
+    return path;
+  return process.platform === "win32" ? `"${path}"` : `'${path.replaceAll("'", "'\\''")}'`;
+}
+
+/** Prints, and resolves once the stream has taken the text or rejects when its reader has gone. */
+function delivered(stream, text) {
+  return new Promise((resolve, reject) => {
+    const failed = (error) =>
+      reject(
+        new Error(`the notes were not read, so the next poll brings them again (${error.message})`),
+      );
+    stream.once("error", failed);
+    stream.write(text + "\n", (error) => {
+      if (error) return failed(error);
+      stream.off("error", failed);
+      resolve(undefined);
+    });
+  });
 }
 
 function print(stream, text) {

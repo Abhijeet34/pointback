@@ -1702,3 +1702,64 @@ test("a POLL_REQUEST_MS outside 1 to 240000, or not an integer, is refused befor
     );
   }
 });
+
+// Opens `file`, leaves one note on it sent, and answers with the session's key.
+async function openWithNote(file, env, info) {
+  const { session } = (await cli([file], env)).json();
+  const key = new URL(session.url).pathname.split("/").pop();
+  const note = { selector: "h1", tag: "h1", text: "Plan", prompt: "Shorter" };
+  assert.equal((await sendNote(info(), key, note)).status, 200);
+  return key;
+}
+
+test("a poll whose reader has gone records nothing, so the next poll brings the same batch", async () => {
+  const own = isolatedEnv();
+  const file = join(own.dir, "plan.html");
+  writeFileSync(file, "<h1>Plan</h1>");
+  await openWithNote(file, own.env, own.serverInfo);
+  const poll = spawn(process.execPath, [bin, "poll", file, "--timeout-ms", "0"], { env: own.env });
+  poll.stdout.destroy();
+  let said = "";
+  poll.stderr.on("data", (chunk) => (said += chunk));
+  const code = await new Promise((resolve) => poll.on("close", resolve));
+  assert.equal(code, 1, said);
+  assert.match(said, /^error: the notes were not read, so the next poll brings them again/m);
+  const again = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
+  assert.deepEqual([again.status, again.prompts?.[0].prompt], ["feedback", "Shorter"]);
+  await own.stop();
+});
+
+test("the commands an agent is told to run next name the file as a shell takes it", async () => {
+  const own = isolatedEnv();
+  for (const [named, word] of [
+    ["my plan.md", process.platform === "win32" ? '"my plan.md"' : "'my plan.md'"],
+    ["-d.md", "./-d.md"],
+    ["plan.md", "plan.md"],
+  ]) {
+    writeFileSync(join(own.dir, named), "# Plan\n");
+    const child = spawn(process.execPath, [bin, "--", named], { env: own.env, cwd: own.dir });
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    await new Promise((resolve) => child.on("close", resolve));
+    assert.match(JSON.parse(out).next_step, new RegExp(`^Run \`${name} poll ${word}\` and wait`));
+  }
+  const split = await cli(["poll", "my", "plan.md"], own.env);
+  assert.equal(split.code, 1);
+  assert.match(split.stderr, /poll takes one file, and was also given plan\.md: quote a path/);
+  await own.stop();
+});
+
+test("a server setting that is no usable number is refused by name, at once", async () => {
+  for (const [key, value, range] of [
+    ["IDLE_MS", "2592000000", "1 to 2147483647"],
+    ["IDLE_MS", "abc", "1 to 2147483647"],
+    ["PORT", "abc", "0 to 65535"],
+  ]) {
+    const own = isolatedEnv({ [`POINTBACK_${key}`]: value });
+    const refused = await cli([fixture], own.env);
+    assert.equal(refused.code, 1);
+    assert.equal(refused.stderr, `error: POINTBACK_${key} must be an integer from ${range}\n`);
+    assert.equal(existsSync(join(own.dir, "server.json")), false, "no server was started");
+    rmSync(own.dir, { recursive: true, force: true });
+  }
+});

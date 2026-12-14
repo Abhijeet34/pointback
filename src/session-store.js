@@ -67,6 +67,15 @@ const HOLDS = [
   "holding notes the reviewer has not sent, so ask the reviewer to send them and then poll it, or to discard them",
 ];
 
+/**
+ * Whether every note of the batch a poll took has a reply. A reply proves its note arrived, so such a
+ * batch holds no place at the cap, though it stays to be redelivered until a poll acknowledges it: the
+ * agent is told to stop polling after the last batch, so no poll ever did, and 64 reviews finished as
+ * documented refused every file after them.
+ */
+const answeredWhole = ({ unacked, chat }) =>
+  unacked.prompts.every(({ uid }) => chat.find((entry) => entry.uid === uid)?.reply);
+
 const writesOf = (session) => (Number.isSafeInteger(session?.writes) ? session.writes : 0);
 
 export class SessionStore {
@@ -256,7 +265,7 @@ export class SessionStore {
     return [
       this.#live(s.key) && tab,
       (this.#pollsByKey.get(s.key) ?? 0) > 0 && polled,
-      (s.pending.length > 0 || s.unacked) && received,
+      (s.pending.length > 0 || (s.unacked && !answeredWhole(s))) && received,
       s.drafts?.length > 0 && unsent,
     ].filter(Boolean);
   }
@@ -603,9 +612,7 @@ export class SessionStore {
     this.#events.emit(key, { type: "reply", uid, reply: note.reply });
     // Working means notes taken and not yet answered; an answer to the last of them ends it, or a
     // tab reads "working" beside "answered every note" until the agent's next poll or the bound.
-    const taken = session.unacked?.prompts ?? [];
-    const answered = (prompt) => session.chat.find((entry) => entry.uid === prompt.uid)?.reply;
-    if (taken.length > 0 && taken.every(answered)) this.#clearWorking(key);
+    if (session.unacked && answeredWhole(session)) this.#clearWorking(key);
     return { status: "replied", uid, reply: note.reply };
   }
 
