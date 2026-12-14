@@ -28,6 +28,7 @@ pointback stop                      # stops the background server and returns on
 ```
 
 `poll` waits 60000 ms unless `--timeout-ms` says otherwise, and at most 600000.
+The `next_step` of an open and of each batch asks for 300000, because every wait that ends with nothing costs the agent a turn.
 Every command prints JSON on stdout; `--help` and `--version` print plain text.
 
 ## Environment

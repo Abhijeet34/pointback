@@ -62,7 +62,7 @@ You can run the whole loop alone, playing both sides: the reviewer in the browse
        "url": "http://127.0.0.1:PORT/session/KEY#TOKEN",
        "status": "opened"
      },
-     "next_step": "Run `pointback poll plan.md` and wait; it returns the reviewer's annotations as JSON."
+     "next_step": "Run `pointback poll plan.md --timeout-ms 300000` and wait, with a longer timeout than that on the shell call; it returns the reviewer's annotations as JSON."
    }
    ```
 

@@ -131,6 +131,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     );
   // The file as the agent has to type it in the commands it is told to run next.
   const typedFile = shellWord(file);
+  const pollAgain = `\`${name} poll ${typedFile} --timeout-ms ${limits.pollTimeoutAdvisedMs}\``;
   // A malformed reply or wait, or a file no review shows, is refused before a daemon is started for it.
   const reply = command === "reply" ? replyArgs(operands[1], values) : undefined;
   const typed = command === "poll" ? pollTimeout(values["timeout-ms"]) : undefined;
@@ -151,7 +152,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     // A tab already showing the review gets the update itself; a second one would only split the reviewer.
     const shown = session.live === true;
     if (!ended && !shown && shouldOpenBrowser({ noOpen: values["no-open"] })) openBrowser(url);
-    const poll = `Run \`${name} poll ${typedFile}\` and wait; it returns the reviewer's annotations as JSON.`;
+    const poll = `Run ${pollAgain} and wait, with a longer timeout than that on the shell call; it returns the reviewer's annotations as JSON.`;
     // A stylesheet above the page's folder is the usual cause of a review that paints unstyled.
     const refused = session.outside ?? [];
     const one = refused.length === 1;
@@ -251,7 +252,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
           "A prompt carrying `answers` is the reviewer's answer to the question you asked on that uid. ") +
       (result.session_ended
         ? "This was the last batch: the reviewer ended the review, so apply them, reply to each, and stop polling."
-        : `Apply them, reply to each, then run \`${name} poll ${typedFile}\` again.`);
+        : `Apply them, reply to each, then run ${pollAgain} again.`);
     result.reply_with = `${name} reply ${typedFile} <uid> --done | --declined | --question, with --message "..." for a reason or a question; the reviewer reads it on that note.`;
   }
   if (result.status === "ended") {

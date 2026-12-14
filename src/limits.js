@@ -13,6 +13,9 @@ export const limits = Object.freeze({
   concurrentPolls: 32,
   eventStreams: 64,
   pollTimeoutDefaultMs: 60_000,
+  // What the CLI tells an agent to ask for. Every wait that ends with nothing costs the agent a turn,
+  // and the default, kept short for a shell that gives up early, would cost five times as many.
+  pollTimeoutAdvisedMs: 300_000,
   pollTimeoutMaxMs: 600_000,
   // The longest the CLI holds one poll request before asking again, under the 300 s after which
   // Node's fetch abandons a response whose headers have not arrived (docs/ENGINEERING-NOTES.md).

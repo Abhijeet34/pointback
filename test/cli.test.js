@@ -1437,7 +1437,10 @@ test("reply answers a note done, declined or with a question, and refuses a uid 
     `${name} reply ${file} <uid> --done | --declined | --question, with --message "..." for a reason or a question; the reviewer reads it on that note.`,
     "every batch reminds the agent how to answer, so the loop does not rest on a skill file",
   );
-  assert.match(polled.next_step, /Apply them, reply to each, then run/);
+  assert.match(
+    polled.next_step,
+    /Apply them, reply to each, then run `.* --timeout-ms 300000` again\.$/,
+  );
 
   const replies = [
     [["1", "--done"], { status: "done" }],
@@ -1541,7 +1544,7 @@ test("a note that answers the agent's question names its uid, and only a uid the
   );
   assert.equal(
     delivered.next_step,
-    `Apply them, reply to each, then run \`${name} poll ${file}\` again.`,
+    `Apply them, reply to each, then run \`${name} poll ${file} --timeout-ms 300000\` again.`,
   );
 });
 
@@ -1573,7 +1576,7 @@ test("a later batch repeats neither the explanation nor an outline the agent alr
   assert.equal("structure" in second, false, "the same outline is not sent twice");
   assert.equal(
     second.next_step,
-    `Apply them, reply to each, then run \`${name} poll ${file}\` again.`,
+    `Apply them, reply to each, then run \`${name} poll ${file} --timeout-ms 300000\` again.`,
   );
   assert.ok(second.reply_with, "the reply command still rides with every batch");
 
@@ -1744,7 +1747,12 @@ test("the commands an agent is told to run next name the file as a shell takes i
     let out = "";
     child.stdout.on("data", (chunk) => (out += chunk));
     await new Promise((resolve) => child.on("close", resolve));
-    assert.match(JSON.parse(out).next_step, new RegExp(`^Run \`${name} poll ${word}\` and wait`));
+    assert.match(
+      JSON.parse(out).next_step,
+      new RegExp(
+        `^Run \`${name} poll ${word} --timeout-ms 300000\` and wait, with a longer timeout`,
+      ),
+    );
   }
   const split = await cli(["poll", "my", "plan.md"], own.env);
   assert.equal(split.code, 1);
