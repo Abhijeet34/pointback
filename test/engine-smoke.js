@@ -629,6 +629,8 @@ async function followsScheme(page, lab, scheme) {
   await page.keyboard.type(NOTE);
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.querySelectorAll(".mark:not(.sent)").length === 1);
+  // The page is loaded afresh once the note is done, and read before it paints it has no pin or ground.
+  await pageBack(page);
   // The SDK's two hosts sit last in <html>, each resolving its sheet's :host roles.
   const halo = await frame
     .locator("html")
