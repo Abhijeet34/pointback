@@ -8963,3 +8963,59 @@ test(
     rmSync(dirname(file), { recursive: true, force: true });
   },
 );
+
+// A plan an agent writes opens with front matter and is a list of tasks as often as not: the first
+// read as one heading of all its keys, and the second as bullets spelling out their brackets.
+test(
+  "a Markdown plan's front matter shows as code and its tasks as boxes, each note on its own lines",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-tasks-"));
+    const file = join(dir, "plan.md");
+    writeFileSync(
+      file,
+      [
+        ...["---", "title: Launch", "owner: Ana", "---", "", "# Plan", ""],
+        ...["- [x] Draft `copy`", "- [ ] Ship on Friday", "- [link] not a task", "", "---", ""],
+        ...["owner: prose after a rule", "", "---", ""],
+      ].join("\n"),
+    );
+    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+    const shape = JSON.parse(
+      await artifact.eval(`JSON.stringify({
+        headings: [...document.querySelectorAll('h1, h2')].map((h) => h.textContent),
+        matter: [document.querySelector('pre').textContent, document.querySelector('pre').dataset.sourceLines],
+        rules: document.querySelectorAll('hr').length,
+        items: [...document.querySelectorAll('li')].map((li) => [li.textContent,
+          li.querySelector('[role=img]')?.getAttribute('aria-label') ?? null, getComputedStyle(li).listStyleType]),
+      })`),
+    );
+    assert.deepEqual(shape, {
+      headings: ["Plan"],
+      matter: ["title: Launch\nowner: Ana\n", "1-4"],
+      rules: 2,
+      items: [
+        ["Draft copy", "Done", "none"],
+        ["Ship on Friday", "To do", "none"],
+        ["[link] not a task", null, "disc"],
+      ],
+    });
+    // A click on the box itself is a note on the task, by its words and its line.
+    const box = JSON.parse(
+      await artifact.eval(`JSON.stringify((() => { const li = document.querySelector('li:nth-of-type(2)');
+        const a = li.getBoundingClientRect(), b = li.querySelector('[role=img]').getBoundingClientRect();
+        return { x: b.left - a.left + b.width / 2, y: b.top - a.top + b.height / 2 }; })())`),
+    );
+    await clickIn(page, artifact, "li:nth-of-type(2)", box);
+    await page.waitFor("document.activeElement.id === 'cardText'");
+    await page.type("Which Friday?");
+    await page.enter();
+    await page.waitFor("document.querySelectorAll('.mark').length === 1");
+    await page.eval("document.getElementById('send').click()");
+    await page.waitFor("document.querySelectorAll('.mark.sent').length === 1");
+    const [note] = (await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json().prompts;
+    assert.deepEqual([note.text, note.lines], ["Ship on Friday", [9, 9]]);
+    await page.close();
+    rmSync(dir, { recursive: true, force: true });
+  },
+);

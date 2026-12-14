@@ -1763,3 +1763,28 @@ test("a server setting that is no usable number is refused by name, at once", as
     rmSync(own.dir, { recursive: true, force: true });
   }
 });
+
+test("Markdown's line numbers are the file's own past a lone CR, a byte order mark and indented code", async () => {
+  const own = isolatedEnv();
+  const file = join(own.dir, "log.md");
+  writeFileSync(
+    file,
+    "\uFEFF# Log\n\n```\n10%\r50%\r100%\n```\n\nafter\n\n    indented\n\n- a\n- b\n",
+  );
+  const { session } = (await cli([file], own.env)).json();
+  const key = new URL(session.url).pathname.split("/").pop();
+  const { port, token } = own.serverInfo();
+  const { artifactUrl } = await (
+    await fetch(`http://127.0.0.1:${port}/api/${key}/session`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+  ).json();
+  const page = await fetch(`http://127.0.0.1:${port}${artifactUrl}`);
+  const html = await page.text();
+  assert.equal(page.status, 200, html);
+  assert.match(html, /<h1 data-source-lines="1-1">Log<\/h1>/);
+  assert.match(html, /<p data-source-lines="7-7">after<\/p>/);
+  assert.match(html, /<pre data-source-lines="9-9"><code>indented/);
+  assert.match(html, /<li data-source-lines="12-12">b<\/li>/);
+  await own.stop();
+});

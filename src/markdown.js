@@ -16,6 +16,41 @@ export const unreviewable = (file) =>
 const md = new MarkdownIt({ html: true });
 const LINES = "data-source-lines";
 
+// Front matter is the file's own settings, not its prose: read as Markdown, its closing --- turns
+// every key in it into one heading. It shows as the code block it is, under the lines it spans.
+md.block.ruler.before("fence", "front_matter", (state, start, end, silent) => {
+  const line = (n) => state.src.slice(state.bMarks[n], state.eMarks[n]).trimEnd();
+  if (start !== 0 || state.parentType !== "root" || line(0) !== "---") return false;
+  if (!/^[\w-]+\s*:(\s|$)/.test(line(1))) return false;
+  let close = 2;
+  while (close < end && line(close) !== "---" && line(close) !== "...") close += 1;
+  if (close >= end) return false;
+  if (silent) return true;
+  const token = state.push("fence", "code", 0);
+  token.info = "yaml";
+  token.content = state.getLines(1, close, 0, true);
+  token.map = [0, close + 1];
+  state.line = close + 1;
+  return true;
+});
+
+// A task's "[ ]" or "[x]" is a box, as every host of these files draws it. Drawn, not an <input>: a
+// note on a task is on its words, and a click on an input would be a note on that field instead.
+md.core.ruler.after("inline", "tasks", ({ tokens, Token }) => {
+  for (const [index, { type, children }] of tokens.entries()) {
+    if (type !== "inline" || tokens[index - 2]?.type !== "list_item_open") continue;
+    const [first] = children;
+    const box = first?.type === "text" && /^\[([ xX])\]\s+/.exec(first.content);
+    if (!box) continue;
+    const done = box[1] !== " ";
+    first.content = first.content.slice(box[0].length);
+    const drawn = new Token("html_inline", "", 0);
+    drawn.content = `<span class="task" role="img" aria-label="${done ? "Done" : "To do"}"${done ? " data-done" : ""}></span>`;
+    children.unshift(drawn);
+    tokens[index - 2].attrJoin("class", "task-item");
+  }
+});
+
 // A fenced block's own renderer puts attributes on its <code>, but the block a reviewer points at
 // is the <pre> around it, so the lines go there.
 const fence = md.renderer.rules.fence;
@@ -65,11 +100,14 @@ export const MARKDOWN_STYLES = [
  * A Markdown file as a page in the house reading styles. Every block carries its source lines,
  * 1-based and inclusive, so a note on it can say where in the file it points.
  */
-export function renderMarkdown(source, file) {
+export function renderMarkdown(text, file) {
+  // A byte order mark hides the first block's syntax. A lone CR, as a pasted progress bar leaves, is a
+  // line to markdown-it and to nothing that counts the file's lines, so it is a space here.
+  const source = text.replace(/^\uFEFF/, "").replace(/\r(?!\n)/g, " ");
   const lines = source.split("\n");
   const tokens = md.parse(source, {});
   for (const token of tokens) {
-    if (!token.map || !(token.nesting === 1 || token.type === "fence" || token.type === "hr"))
+    if (!token.map || !(token.nesting === 1 || ["fence", "code_block", "hr"].includes(token.type)))
       continue;
     // A block's map runs to the line after it and takes in the blank lines that end a list.
     let [start, end] = token.map;
