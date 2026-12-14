@@ -1437,7 +1437,10 @@ test("reply answers a note done, declined or with a question, and refuses a uid 
     `${name} reply ${file} <uid> --done | --declined | --question, with --message "..." for a reason or a question; the reviewer reads it on that note.`,
     "every batch reminds the agent how to answer, so the loop does not rest on a skill file",
   );
-  assert.match(polled.next_step, /Apply them, reply to each, then run/);
+  assert.match(
+    polled.next_step,
+    /Apply them, reply to each, then run `.* --timeout-ms 300000` again\.$/,
+  );
 
   const replies = [
     [["1", "--done"], { status: "done" }],
@@ -1541,7 +1544,7 @@ test("a note that answers the agent's question names its uid, and only a uid the
   );
   assert.equal(
     delivered.next_step,
-    `Apply them, reply to each, then run \`${name} poll ${file}\` again.`,
+    `Apply them, reply to each, then run \`${name} poll ${file} --timeout-ms 300000\` again.`,
   );
 });
 
@@ -1573,7 +1576,7 @@ test("a later batch repeats neither the explanation nor an outline the agent alr
   assert.equal("structure" in second, false, "the same outline is not sent twice");
   assert.equal(
     second.next_step,
-    `Apply them, reply to each, then run \`${name} poll ${file}\` again.`,
+    `Apply them, reply to each, then run \`${name} poll ${file} --timeout-ms 300000\` again.`,
   );
   assert.ok(second.reply_with, "the reply command still rides with every batch");
 
@@ -1701,4 +1704,98 @@ test("a POLL_REQUEST_MS outside 1 to 240000, or not an integer, is refused befor
       value,
     );
   }
+});
+
+// Opens `file`, leaves one note on it sent, and answers with the session's key.
+async function openWithNote(file, env, info) {
+  const { session } = (await cli([file], env)).json();
+  const key = new URL(session.url).pathname.split("/").pop();
+  const note = { selector: "h1", tag: "h1", text: "Plan", prompt: "Shorter" };
+  assert.equal((await sendNote(info(), key, note)).status, 200);
+  return key;
+}
+
+test("a poll whose reader has gone records nothing, so the next poll brings the same batch", async () => {
+  const own = isolatedEnv();
+  const file = join(own.dir, "plan.html");
+  writeFileSync(file, "<h1>Plan</h1>");
+  await openWithNote(file, own.env, own.serverInfo);
+  const poll = spawn(process.execPath, [bin, "poll", file, "--timeout-ms", "0"], { env: own.env });
+  poll.stdout.destroy();
+  let said = "";
+  poll.stderr.on("data", (chunk) => (said += chunk));
+  const code = await new Promise((resolve) => poll.on("close", resolve));
+  assert.equal(code, 1, said);
+  assert.match(said, /^error: the notes were not read, so the next poll brings them again/m);
+  const again = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
+  assert.deepEqual([again.status, again.prompts?.[0].prompt], ["feedback", "Shorter"]);
+  await own.stop();
+});
+
+test("the commands an agent is told to run next name the file as a shell takes it", async () => {
+  const own = isolatedEnv();
+  for (const [named, word] of [
+    ["my plan.md", process.platform === "win32" ? '"my plan.md"' : "'my plan.md'"],
+    ["~plan.md", process.platform === "win32" ? '"~plan.md"' : "'~plan.md'"],
+    // As in the short name Windows gives a long folder, C:\Users\RUNNER~1.
+    ["plan~1.md", "plan~1.md"],
+    ["-d.md", "./-d.md"],
+    ["plan.md", "plan.md"],
+  ]) {
+    writeFileSync(join(own.dir, named), "# Plan\n");
+    const child = spawn(process.execPath, [bin, "--", named], { env: own.env, cwd: own.dir });
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    await new Promise((resolve) => child.on("close", resolve));
+    assert.match(
+      JSON.parse(out).next_step,
+      new RegExp(
+        `^Run \`${name} poll ${word} --timeout-ms 300000\` and wait, with a longer timeout`,
+      ),
+    );
+  }
+  const split = await cli(["poll", "my", "plan.md"], own.env);
+  assert.equal(split.code, 1);
+  assert.match(split.stderr, /poll takes one file, and was also given plan\.md: quote a path/);
+  await own.stop();
+});
+
+test("a server setting that is no usable number is refused by name, at once", async () => {
+  for (const [key, value, range] of [
+    ["IDLE_MS", "2592000000", "1 to 2147483647"],
+    ["IDLE_MS", "abc", "1 to 2147483647"],
+    ["PORT", "abc", "0 to 65535"],
+  ]) {
+    const own = isolatedEnv({ [`POINTBACK_${key}`]: value });
+    const refused = await cli([fixture], own.env);
+    assert.equal(refused.code, 1);
+    assert.equal(refused.stderr, `error: POINTBACK_${key} must be an integer from ${range}\n`);
+    assert.equal(existsSync(join(own.dir, "server.json")), false, "no server was started");
+    rmSync(own.dir, { recursive: true, force: true });
+  }
+});
+
+test("Markdown's line numbers are the file's own past a lone CR, a byte order mark and indented code", async () => {
+  const own = isolatedEnv();
+  const file = join(own.dir, "log.md");
+  writeFileSync(
+    file,
+    "\uFEFF# Log\n\n```\n10%\r50%\r100%\n```\n\nafter\n\n    indented\n\n- a\n- b\n",
+  );
+  const { session } = (await cli([file], own.env)).json();
+  const key = new URL(session.url).pathname.split("/").pop();
+  const { port, token } = own.serverInfo();
+  const { artifactUrl } = await (
+    await fetch(`http://127.0.0.1:${port}/api/${key}/session`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+  ).json();
+  const page = await fetch(`http://127.0.0.1:${port}${artifactUrl}`);
+  const html = await page.text();
+  assert.equal(page.status, 200, html);
+  assert.match(html, /<h1 data-source-lines="1-1">Log<\/h1>/);
+  assert.match(html, /<p data-source-lines="7-7">after<\/p>/);
+  assert.match(html, /<pre data-source-lines="9-9"><code>indented/);
+  assert.match(html, /<li data-source-lines="12-12">b<\/li>/);
+  await own.stop();
 });

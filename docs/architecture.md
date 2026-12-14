@@ -24,6 +24,8 @@ A session is keyed by a hash of the file's canonical path, but that key opens no
 The page under review runs in a sandboxed iframe with an opaque origin, framed by a wrapper the daemon serves under the other loopback name (`pairedHost` in `src/http-guard.js`).
 The page cannot read the chrome, cannot call the API, and reaches the chrome only through that wrapper, which relays each message stamped with its own `navigator.userActivation` rather than the page's; the chrome acts on a proposed target, a pin or a review key only while that stamp is active (`docs/THREAT-MODEL.md`).
 The review script is inserted into the artifact as a DOM node through a real HTML parser, so nothing in the page's own markup can swallow or reshape it.
+It goes last in the body, or, on a page with a `<base>` or a Content-Security-Policy in a `<meta>`, ahead of both in the head, where neither can move or refuse it; the policy still holds for everything of the page's own.
+Such a page can load once more than another after a note, because the script there announces the page later.
 Assets resolve within the review's root through a path check that survives encoded traversal, backslashes, unicode lookalikes, null bytes, absolute paths and symlink escape.
 A font (`.woff2`, `.woff`, `.ttf`, `.otf`) is the one asset served with `Access-Control-Allow-Origin`, because the opaque origin makes every `@font-face` load a CORS request; any other file under the root, and the API, stay unreadable to the page's own script, so a stray `.env` beside the artifact cannot be read and sent out.
 Each session is its own file under `sessions/` in the state directory, so a file save rewrites the one review it belongs to rather than every review the daemon holds.
@@ -79,6 +81,7 @@ A review is a bounded thing that ends, not state that piles up.
 The daemon idles out after `POINTBACK_IDLE_MS` of no activity, and a review tab keeps it alive only while the reviewer is on it: the tab heartbeats while its page is visible and stops when it is hidden, so a review left open and walked away from releases the process rather than pinning it open for good.
 Sessions are capped at `sessions` in `src/limits.js`; opening past the cap disposes the least-recently-active session, an ended review before a running one, so `sessions/` holds at most that many files no matter how many files have been reviewed.
 A session with a tab open on it, a poll attached or within its grace, or notes not yet sent or received is never the one disposed; when every session held is one of those, the new open is refused with a line for each cause, saying how to clear it and which files it holds, and opening a file whose review is already held still works.
+A batch whose every note has a reply counts as received, so a review the agent finished and stopped polling makes room.
 After a hundred reviews on a long-lived machine, then, there is one small loopback daemon that exits on its own when idle, and a `sessions/` directory bounded to the most recent sessions, each holding that session's path and the notes sent in it.
 
 ## Known limits

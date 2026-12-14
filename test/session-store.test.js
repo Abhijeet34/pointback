@@ -549,6 +549,36 @@ test("a session with undelivered notes is never disposed, even when it is the ol
   );
 });
 
+// The agent is told to stop polling after the last batch, so no poll acknowledged it, and reviews
+// finished just as documented held every place there is.
+test("a review whose last batch is answered whole makes room at the cap, and one half answered does not", async () => {
+  const { dir } = lab();
+  const store = new SessionStore(dir);
+  const finish = async (name, answers) => {
+    const file = join(dir, name);
+    writeFileSync(file, "<p></p>");
+    const { key } = store.open(file);
+    store.queue(key, [prompt("one"), prompt("two")]);
+    store.end(key, "user");
+    const { prompts, session_ended } = await store.waitForFeedback(key, 20);
+    assert.equal(session_ended, true);
+    for (const { uid } of prompts.slice(0, answers)) store.reply(key, uid, { status: "done" });
+    return key;
+  };
+  const half = await finish("half.html", 1);
+  const first = await finish("whole-1.html", 2);
+  for (let i = 2; i < limits.sessions; i += 1) await finish(`whole-${i}.html`, 2);
+  const oneMore = join(dir, "one-more.html");
+  writeFileSync(oneMore, "<p></p>");
+  store.open(oneMore);
+  assert.equal(store.get(half).key, half, "a note with no answer may not have arrived");
+  assert.throws(
+    () => store.get(first),
+    (e) => e.status === 404,
+    "the oldest review answered whole was disposed",
+  );
+});
+
 test("a session holding unsent notes is never disposed, even when it is the oldest", () => {
   const { dir, artifact } = lab();
   const store = new SessionStore(dir);
