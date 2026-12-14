@@ -115,6 +115,9 @@ let draftsHeard = 0;
 let shownNote = 0;
 let editingNote = null;
 let missingPins = new Set();
+// An input method's own Enter picks a candidate and its Escape drops one, so neither is the reviewer's
+// word on the note. WebKit ends the composition before it sends that key, which then carries only 229.
+const composes = (event) => event.isComposing || event.keyCode === 229;
 const SEND_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘Enter" : "Ctrl+Enter";
 
 // Every call ends, one way or the other, within this: a request the browser queues behind other
@@ -559,7 +562,9 @@ function renderMarks() {
     editingNote = null;
   }
   const notes = allNotes();
+  const refocus = focusedInMarks();
   marks.replaceChildren(...notes.map(({ entry, sent }, index) => mark(entry, sent, index + 1)));
+  refocus?.();
   if (shownNote > notes.length) shownNote = 0;
   const shown = notes.length;
   if (shown > shownMarks) marginBody.scrollTop = marginBody.scrollHeight;
@@ -570,6 +575,28 @@ function renderMarks() {
     editor.setSelectionRange(caret[0], caret[1]);
   }
   post({ type: "pins", pins: pinData() });
+}
+
+/**
+ * Puts the focus back once the list is rebuilt: a reply landing or a note removed must not drop a
+ * keyboard reviewer to the top of the page. It returns to the same button of the same note; where that
+ * button is gone, to the number of the note now in its place, never to the next note's Remove.
+ */
+function focusedInMarks() {
+  const button = document.activeElement?.closest("#marks button");
+  if (!button) return null;
+  const li = /** @type {HTMLElement} */ (button.closest(".mark"));
+  const { uid, id } = li.dataset;
+  const index = [...marks.children].indexOf(li);
+  const at = [...li.querySelectorAll("button")].indexOf(/** @type {HTMLButtonElement} */ (button));
+  const editing = li.classList.contains("editing");
+  return () => {
+    const same = marks.querySelector(uid ? `[data-uid="${uid}"]` : `[data-id="${id}"]`);
+    const held = same?.classList.contains("editing") === editing && same.querySelectorAll("button");
+    const stand = same ?? marks.children[Math.min(index, marks.children.length - 1)];
+    const to = (held && held[at]) || stand?.querySelector(".mark-target") || annotateSwitch;
+    /** @type {HTMLElement} */ (to).focus({ preventScroll: true });
+  };
 }
 
 /** Every note in the margin's order, which is the order the pins are numbered in. */
@@ -870,6 +897,7 @@ function editor(n) {
     editingNote.value = box.value;
   });
   box.addEventListener("keydown", (event) => {
+    if (composes(event)) return;
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       // Send saves the note being edited first, so this is save and send in one.
       event.preventDefault();
@@ -1121,6 +1149,8 @@ function openCompose(note, label, outline, rects, from) {
   editing = true;
   cardTarget.textContent = label;
   cardTarget.title = label;
+  // A question is read in full while it is answered, where a place on the page needs only its one line.
+  cardTarget.classList.toggle("card-question", note.answers !== undefined);
   // An answer is the reviewer's reply to the agent's question, not a request for a change.
   const answer = note.answers !== undefined;
   card.setAttribute("aria-label", answer ? "Answer the question" : "Leave a note");
@@ -1408,7 +1438,7 @@ textSize.addEventListener("change", () => {
 
 // The same keys in the chrome itself, outside the fields it has the reviewer type in.
 document.addEventListener("keydown", (event) => {
-  if (event.defaultPrevented || event.isComposing || event.altKey || endDialog.open) return;
+  if (event.defaultPrevented || composes(event) || event.altKey || endDialog.open) return;
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
     sendNow();
@@ -1476,6 +1506,7 @@ async function addNote() {
 }
 cardText.addEventListener("input", renderReason);
 cardText.addEventListener("keydown", (event) => {
+  if (composes(event)) return;
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
     sendNow();

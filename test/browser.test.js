@@ -6630,6 +6630,8 @@ test(
 
     await usable("on opening", ["#annotate", "#end", "#send"]);
     await page.waitFor("document.body.dataset.annotate === '1'");
+    const barHeight = "document.querySelector('.bar').offsetHeight";
+    const resting = await page.eval(barHeight);
     // Which file this is stays on screen, whole, and no control breaks its label across lines.
     assert.deepEqual(
       JSON.parse(
@@ -6670,6 +6672,9 @@ test(
       polled.prompts.map(({ prompt, selector }) => ({ prompt, selector })),
       [{ prompt: note, selector: "#title" }],
     );
+    // The agent has the batch, so its clock is running, and the page has not moved down for it.
+    await page.waitFor("document.getElementById('presenceText').textContent === 'Agent working'");
+    assert.equal(await page.eval(barHeight), resting, "the bar grew as the agent started working");
     // A question waits on the reviewer, so its Answer has to be one press away in the band.
     const { uid } = polled.prompts[0];
     await cli(["reply", file, String(uid), "--question", "--message", "Which digest?"], lab.env);
@@ -6677,6 +6682,261 @@ test(
     await usable("with a question to answer", [".mark-answer", "#send"]);
     await page.close();
     rmSync(dirname(file), { recursive: true, force: true });
+  },
+);
+
+// An input method takes Enter to pick a candidate and Escape to drop one, with the note half written:
+// Enter added the note as it stood and Escape threw it away, for every reviewer writing with one.
+test(
+  "an input method's Enter and Escape stay in the note being written, in the card and in an edit",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+    const compose = (text) =>
+      page.send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    // Read once the key is acknowledged: a handler that acts on it acts inside its dispatch.
+    const written = async () =>
+      JSON.parse(
+        await page.eval(`JSON.stringify({
+          field: document.activeElement.value, notes: document.querySelectorAll('.mark').length,
+          editing: document.querySelector('.mark-editor') !== null })`),
+      );
+    const keys = [
+      ["Escape", { keyCode: 27 }],
+      ["Enter", { keyCode: 13 }],
+      // WebKit's, which comes after the composition has ended and says so by its code alone.
+      ["Enter", { keyCode: 229 }],
+    ];
+
+    await pointAt(page, artifact, "#title");
+    for (const [key, options] of keys) {
+      await compose("にほん");
+      const before = await written();
+      await page.key(key, options);
+      assert.deepEqual(await written(), before, key);
+    }
+    await page.eval("document.getElementById('cardText').value = ''");
+    await page.type("日本");
+    await page.enter();
+    await page.waitFor("document.querySelector('.mark-note')?.textContent === '日本'");
+    await pageBack(page, artifact);
+
+    await page.eval("document.querySelector('.mark-edit').click()");
+    await page.waitFor("document.activeElement.classList.contains('mark-edit-text')");
+    for (const [key, options] of keys) {
+      await compose("ご");
+      const before = await written();
+      assert.equal(before.editing, true);
+      await page.key(key, options);
+      assert.deepEqual(await written(), before, `edit ${key}`);
+    }
+    await page.close();
+    rmSync(dirname(file), { recursive: true, force: true });
+  },
+);
+
+test(
+  "a note removed and a reply landing leave the keyboard in the margin, and never on another note's Remove",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+    for (const [selector, text] of [
+      ["#title", "one"],
+      ["#p1", "two"],
+      ["h2", "three"],
+    ])
+      await noteOn(page, artifact, selector, text);
+    const focused = `(() => { const e = document.activeElement;
+      return [e.id || e.classList[e.classList.length - 1], e.closest('.mark')?.querySelector('.mark-note').textContent].filter(Boolean).join(' of '); })()`;
+    const remove = async (n, left) => {
+      await page.eval(`document.querySelectorAll('.mark-remove')[${n}].focus()`);
+      await page.enter();
+      await page.waitFor(`document.querySelectorAll('.mark').length === ${left}`);
+      return page.eval(focused);
+    };
+    assert.equal(await remove(1, 2), "mark-target of three", "the note now in its place");
+    await page.eval("document.getElementById('send').click()");
+    await page.waitFor("document.querySelectorAll('.mark.sent').length === 2");
+    const { prompts } = (await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json();
+
+    await page.eval("document.querySelectorAll('.mark-target')[1].focus()");
+    const reply = (uid, ...status) => cli(["reply", file, String(uid), ...status], lab.env);
+    await reply(prompts[1].uid, "--question", "--message", "Which?");
+    await page.waitFor("document.querySelector('.mark-answer') !== null");
+    assert.equal(await page.eval(focused), "mark-target of three", "a question on that note");
+    await page.eval("document.querySelector('.mark-answer').focus()");
+    await reply(prompts[0].uid, "--done");
+    await page.waitFor("document.querySelectorAll('.mark-reply').length === 2");
+    assert.equal(await page.eval(focused), "mark-answer of three", "a reply on another note");
+    await reply(prompts[1].uid, "--done");
+    await page.waitFor("document.querySelector('.mark-answer') === null");
+    assert.equal(await page.eval(focused), "mark-target of three", "its Answer gone");
+    await page.close();
+    rmSync(dirname(file), { recursive: true, force: true });
+
+    const other = copyOfFixture();
+    const last = await openReview((await cli([other.file], lab.env)).json().session.url);
+    await noteOn(last.page, last.artifact, "#title", "only");
+    await last.page.eval("document.querySelector('.mark-remove').focus()");
+    await last.page.enter();
+    await last.page.waitFor("document.querySelectorAll('.mark').length === 0");
+    assert.equal(await last.page.eval(focused), "annotate", "no note left to stand on");
+    await last.page.close();
+    rmSync(dirname(other.file), { recursive: true, force: true });
+  },
+);
+
+test(
+  "a question is read in full on the card that answers it",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+    await noteOn(page, artifact, "#title", "Which one?");
+    await page.eval("document.getElementById('send').click()");
+    await page.waitFor("document.querySelectorAll('.mark.sent').length === 1");
+    const { prompts } = (await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json();
+    const question = "Should this name the billing queue, the email queue, or both of them here?";
+    await cli(
+      ["reply", file, String(prompts[0].uid), "--question", "--message", question],
+      lab.env,
+    );
+    await page.waitFor("document.querySelector('.mark-answer') !== null");
+    await page.eval("document.querySelector('.mark-answer').click()");
+    await page.waitFor("document.activeElement.id === 'cardText'");
+    const line = JSON.parse(
+      await page.eval(`JSON.stringify((() => { const e = document.getElementById('cardTarget');
+        return { text: e.textContent, cut: e.scrollWidth > e.clientWidth || e.scrollHeight > e.clientHeight }; })())`),
+    );
+    assert.deepEqual(line, { text: `Answer: ${question}`, cut: false });
+    await page.close();
+    rmSync(dirname(file), { recursive: true, force: true });
+  },
+);
+
+// The page's own <base> moved the review script to another host, and its own policy refused the script or
+// the sheet its pins are drawn with; either way the open said nothing and the tab showed a dead end.
+test(
+  "a page with a <base> elsewhere, or a policy allowing no script or style, is still reviewed",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-policy-"));
+    for (const [name, head] of [
+      ["base", '<base href="https://other.invalid/">'],
+      ["policy", `<meta http-equiv="Content-Security-Policy" content="default-src 'none'">`],
+    ]) {
+      const file = join(dir, `${name}.html`);
+      writeFileSync(
+        file,
+        `<!doctype html><head>${head}<title>t</title></head><body><h1>Plan</h1><p>Words</p><script>document.title = "ran"</script></body>`,
+      );
+      const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+      await noteOn(page, artifact, "h1", "Shorter");
+      const [pin] = await pinsOn(artifact);
+      assert.equal(pin.name, "Note 1, not sent yet", name);
+      assert.deepEqual(
+        [pin.right - pin.left, pin.bottom - pin.top],
+        [24, 24],
+        `${name}: its shape`,
+      );
+      // The page's own policy still holds over the page's own script.
+      assert.equal(await artifact.eval("document.title"), name === "policy" ? "t" : "ran");
+      await page.close();
+    }
+    rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+// Above a line is at the end of the line before it when that one is shorter and close, and the pin then
+// read as a note on it: three of these four stood on the wrong item.
+test(
+  "a pin in a tight list stands level with its own item, never with the one before it",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-tight-"));
+    const file = join(dir, "plan.md");
+    writeFileSync(
+      file,
+      "- Draft the copies\n- Ship on Friday now\n- Email\n- Watch the error rate\n- Watch the errors rate\n\n1. Freeze\n2. Deploys\n",
+    );
+    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+    const items = ["ul > li:nth-of-type(2)", "ul > li:nth-of-type(5)", "ol > li:nth-of-type(2)"];
+    for (const item of items) await noteOn(page, artifact, item, "x");
+    const pins = await pinsOn(artifact);
+    for (const [index, item] of items.entries()) {
+      const line = JSON.parse(
+        await artifact.eval(
+          `JSON.stringify(document.querySelector('${item}').getBoundingClientRect())`,
+        ),
+      );
+      const { top, bottom } = pins[index];
+      const middle = (top + bottom) / 2;
+      assert.ok(middle > line.top && middle < line.bottom, `${item}: ${top} to ${bottom}`);
+    }
+    await page.close();
+    rmSync(dir, { recursive: true, force: true });
+  },
+);
+
+// A plan an agent writes opens with front matter and is a list of tasks as often as not: the first
+// read as one heading of all its keys, and the second as bullets spelling out their brackets.
+test(
+  "a Markdown plan's front matter shows as code and its tasks as boxes, each note on its own lines",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-tasks-"));
+    const file = join(dir, "plan.md");
+    writeFileSync(
+      file,
+      [
+        ...["---", "title: Launch", "owner: Ana", "---", "", "# Plan", ""],
+        ...["- [x] Draft `copy`", "- [ ] Ship on Friday", "- [link] not a task", "", "---", ""],
+        ...["owner: prose after a rule", "", "---", ""],
+      ].join("\n"),
+    );
+    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+    const shape = JSON.parse(
+      await artifact.eval(`JSON.stringify({
+        headings: [...document.querySelectorAll('h1, h2')].map((h) => h.textContent),
+        matter: [document.querySelector('pre').textContent, document.querySelector('pre').dataset.sourceLines],
+        rules: document.querySelectorAll('hr').length,
+        items: [...document.querySelectorAll('li')].map((li) => [li.textContent,
+          li.querySelector('[role=img]')?.getAttribute('aria-label') ?? null, getComputedStyle(li).listStyleType]),
+      })`),
+    );
+    assert.deepEqual(shape, {
+      headings: ["Plan"],
+      matter: ["title: Launch\nowner: Ana\n", "1-4"],
+      rules: 2,
+      items: [
+        ["Draft copy", "Done", "none"],
+        ["Ship on Friday", "To do", "none"],
+        ["[link] not a task", null, "disc"],
+      ],
+    });
+    // A click on the box itself is a note on the task, by its words and its line.
+    const box = JSON.parse(
+      await artifact.eval(`JSON.stringify((() => { const li = document.querySelector('li:nth-of-type(2)');
+        const a = li.getBoundingClientRect(), b = li.querySelector('[role=img]').getBoundingClientRect();
+        return { x: b.left - a.left + b.width / 2, y: b.top - a.top + b.height / 2 }; })())`),
+    );
+    await clickIn(page, artifact, "li:nth-of-type(2)", box);
+    await page.waitFor("document.activeElement.id === 'cardText'");
+    await page.type("Which Friday?");
+    await page.enter();
+    await page.waitFor("document.querySelectorAll('.mark').length === 1");
+    await page.eval("document.getElementById('send').click()");
+    await page.waitFor("document.querySelectorAll('.mark.sent').length === 1");
+    const [note] = (await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json().prompts;
+    assert.deepEqual([note.text, note.lines], ["Ship on Friday", [9, 9]]);
+    await page.close();
+    rmSync(dir, { recursive: true, force: true });
   },
 );
 
@@ -8961,61 +9221,5 @@ test(
     );
     await page.close();
     rmSync(dirname(file), { recursive: true, force: true });
-  },
-);
-
-// A plan an agent writes opens with front matter and is a list of tasks as often as not: the first
-// read as one heading of all its keys, and the second as bullets spelling out their brackets.
-test(
-  "a Markdown plan's front matter shows as code and its tasks as boxes, each note on its own lines",
-  { skip: !executable && "no browser found" },
-  async () => {
-    const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-tasks-"));
-    const file = join(dir, "plan.md");
-    writeFileSync(
-      file,
-      [
-        ...["---", "title: Launch", "owner: Ana", "---", "", "# Plan", ""],
-        ...["- [x] Draft `copy`", "- [ ] Ship on Friday", "- [link] not a task", "", "---", ""],
-        ...["owner: prose after a rule", "", "---", ""],
-      ].join("\n"),
-    );
-    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
-    const shape = JSON.parse(
-      await artifact.eval(`JSON.stringify({
-        headings: [...document.querySelectorAll('h1, h2')].map((h) => h.textContent),
-        matter: [document.querySelector('pre').textContent, document.querySelector('pre').dataset.sourceLines],
-        rules: document.querySelectorAll('hr').length,
-        items: [...document.querySelectorAll('li')].map((li) => [li.textContent,
-          li.querySelector('[role=img]')?.getAttribute('aria-label') ?? null, getComputedStyle(li).listStyleType]),
-      })`),
-    );
-    assert.deepEqual(shape, {
-      headings: ["Plan"],
-      matter: ["title: Launch\nowner: Ana\n", "1-4"],
-      rules: 2,
-      items: [
-        ["Draft copy", "Done", "none"],
-        ["Ship on Friday", "To do", "none"],
-        ["[link] not a task", null, "disc"],
-      ],
-    });
-    // A click on the box itself is a note on the task, by its words and its line.
-    const box = JSON.parse(
-      await artifact.eval(`JSON.stringify((() => { const li = document.querySelector('li:nth-of-type(2)');
-        const a = li.getBoundingClientRect(), b = li.querySelector('[role=img]').getBoundingClientRect();
-        return { x: b.left - a.left + b.width / 2, y: b.top - a.top + b.height / 2 }; })())`),
-    );
-    await clickIn(page, artifact, "li:nth-of-type(2)", box);
-    await page.waitFor("document.activeElement.id === 'cardText'");
-    await page.type("Which Friday?");
-    await page.enter();
-    await page.waitFor("document.querySelectorAll('.mark').length === 1");
-    await page.eval("document.getElementById('send').click()");
-    await page.waitFor("document.querySelectorAll('.mark.sent').length === 1");
-    const [note] = (await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json().prompts;
-    assert.deepEqual([note.text, note.lines], ["Ship on Friday", [9, 9]]);
-    await page.close();
-    rmSync(dir, { recursive: true, force: true });
   },
 );
