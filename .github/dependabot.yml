@@ -21,6 +21,13 @@ updates:
       # move together.
       actions:
         patterns: ["*"]
+        exclude-patterns: ["Abhijeet34/gates*"]
+      # On its own, because a gates bump that changes the canonical .gitleaks.toml
+      # fails the secret scan until that file is re-synced by hand, and in one group
+      # it held every other action's update red with it (seven runs, 2026-11-09 to
+      # 2026-12-07).
+      gates:
+        patterns: ["Abhijeet34/gates*"]
 
   - package-ecosystem: npm
     directory: /
