@@ -9,7 +9,7 @@ Rules almost every agent session here needs, each with a pointer to the file tha
 - A new `src/` module joins a layer in `scripts/check-deps.js`.
 - The product name comes from `package.json` through `src/identity.js`; never write it as a literal under `src/`.
 - `skills/pointback/SKILL.md` is the agent-facing CLI contract and ships outside the npm package; change it with any command, flag or field it names.
-- Delivery is at-least-once, by an `ack` cursor and a session `epoch` (`#answer` in `src/session-store.js`, `poll-cursor.json`).
+- Delivery is at-least-once, by an `ack` cursor and a session `epoch` (`#answer` in `src/session-store.js`, a `poll-cursor-*.json` for each file).
   A tab learns of sent notes only from the event stream, so Send and End never refetch the session (`changeDrafts` and `sending` in `src/browser/chrome.js`).
 - A file is watched only while a stream follows its review; a save made with none open, or with no daemon running, is numbered when the next opens, against the signature the session stores as `numbered` (`catchUp` in `src/session-store.js`, `docs/ENGINEERING-NOTES.md`).
 - One daemon per state directory: a start claims `daemon.<n>.lock` before it loads a session or binds (`claimDaemon` in `src/daemon-lock.js`), and `#persist` refuses a write only when the session file holds a readable session written more times than this process's copy.

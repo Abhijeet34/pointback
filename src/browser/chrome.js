@@ -30,6 +30,7 @@ const tallyLine = document.getElementById("tally");
 const approveReasonLine = document.getElementById("approveReason");
 const presencePill = document.getElementById("presence");
 const presenceText = document.getElementById("presenceText");
+const presenceWhy = document.getElementById("presenceWhy");
 const card = /** @type {HTMLFormElement} */ (document.getElementById("card"));
 const cardTarget = document.getElementById("cardTarget");
 const cardText = /** @type {HTMLTextAreaElement} */ (document.getElementById("cardText"));
@@ -79,6 +80,8 @@ let strayed = false;
 // looks exactly like a page that went elsewhere (docs/ENGINEERING-NOTES.md).
 let firstLoad = false;
 let shownAgain = false;
+// The pins the page was last sent, as JSON.
+let shownPins = "";
 // Every note takes the page under review out of the wrapper before it gets the focus (`intoNote`).
 // `unloaded` says the frame holds about:blank until the open note is done, `out` that the wrapper has
 // said so, and `unloads` numbers the requests, so an answer to an earlier one releases no later note.
@@ -150,7 +153,9 @@ const api = (method, path, body) => {
     .then(async (res) => {
       const json = await res.json().catch(() => ({}));
       if (!res.ok)
-        throw Object.assign(new Error(json.error ?? `${res.status}`), { answered: true });
+        throw Object.assign(new Error(json.error ?? `the review server answered ${res.status}`), {
+          answered: true,
+        });
       return json;
     });
 };
@@ -440,8 +445,11 @@ function apply(event) {
     // The notes a send moved arrive here, and so does the end of "Sending…".
     if (event.sent) {
       baseline = digests(event.baseline);
+      post({ type: "baseline", baseline });
       chat.push(...event.sent);
       sending = null;
+      // The server may have refused the note in the card for want of the room this has made.
+      cardProblem = null;
     }
     marksDirty = true;
   } else if (event.type === "reply") {
@@ -580,6 +588,23 @@ function render() {
                           ? "Every note has been sent."
                           : `${count} ${count === 1 ? "note" : "notes"} ready to send. ${SEND_KEY} sends.`,
   );
+  // The page that would move is out while a note is written, or not the review's.
+  for (const id of ["changePrev", "changeNext"])
+    /** @type {HTMLButtonElement} */ (document.getElementById(id)).disabled = unloaded || strayed;
+  const unready = verdictWaits();
+  if (unready && !approveButton.hidden && !approveButton.disabled) {
+    approveButton.disabled = true;
+    setText(approveReasonLine, unready);
+  }
+}
+
+/** Why a verdict would not be on what the reviewer has read and said, where the notes allow one. */
+function verdictWaits() {
+  if (composing || editingNote) return "Approve opens once you finish the note you are writing.";
+  if (strayed) return "Approve opens once you go back to the page under review.";
+  if (!current && revision !== shownRevision)
+    return "Approve opens once you take over here, since the file changed.";
+  return "";
 }
 
 // Rebuilt only on a change to the notes, and scrolled to the end only when one was added:
@@ -606,7 +631,11 @@ function renderMarks() {
     editor.focus();
     editor.setSelectionRange(caret[0], caret[1]);
   }
-  post({ type: "pins", pins: pinData() });
+  // The page finds each note's element again for every set of pins, so only a set that differs is sent.
+  const pins = pinData();
+  if (JSON.stringify(pins) === shownPins) return;
+  shownPins = JSON.stringify(pins);
+  post({ type: "pins", pins });
 }
 
 /**
@@ -704,6 +733,7 @@ function renderPresence() {
   const [label, explanation] = PRESENCE[state] ?? PRESENCE.waiting;
   presencePill.dataset.state = state;
   presencePill.title = explanation;
+  setText(presenceWhy, explanation);
   setText(presenceText, label);
   clearInterval(workingTimer);
   workingTimer = state === "working" ? setInterval(tickSince, 1000) : null;
@@ -728,7 +758,7 @@ for (const type of ["online", "offline"]) addEventListener(type, () => session &
 function renderNotice() {
   notice.dataset.tone = ended?.verdict === "approved" && !fileGone ? "success" : "";
   const [text, action] = fileGone
-    ? ["The file was moved or deleted, so this review cannot go on.", false]
+    ? ["The file was moved or deleted. This review picks up again if it comes back.", false]
     : ended
       ? [
           ended.verdict === "approved"
@@ -767,7 +797,7 @@ function renderNotice() {
                     ]
                   : [null, false];
   notice.hidden = text === null;
-  noticeText.textContent = text ?? "";
+  setText(noticeText, text ?? "");
   takeOverButton.hidden = !action;
 }
 
@@ -1312,11 +1342,13 @@ window.addEventListener("message", (event) => {
     notedOnShow = null;
     // Only to a reviewer still on the frame: one who moved on keeps the focus where they went.
     const refocus = noted?.refocus === true && document.activeElement === frame;
+    const pins = pinData();
+    shownPins = JSON.stringify(pins);
     post({
       type: "init",
       annotate,
       scroll: lastScroll,
-      pins: pinData(),
+      pins,
       textSize: frameTextSize(),
       baseline,
       ...(noted && { noted: noted.selector, refocus }),
@@ -1333,7 +1365,11 @@ window.addEventListener("message", (event) => {
     return;
   }
   if (data?.nonce !== nonce) return;
-  if (data.type === "annotate-ok") {
+  if (data.type === "ground") {
+    // The page's word for a colour reaches a style, so it is a colour or nothing.
+    if (/^rgb\(\d{1,3}, \d{1,3}, \d{1,3}\)$/.test(data.color))
+      frame.style.setProperty("--paper", data.color);
+  } else if (data.type === "annotate-ok") {
     document.body.dataset.annotate = data.on ? "1" : "0";
   } else if (data.type === "shown") {
     shownStructure = data.structure;
@@ -1459,19 +1495,26 @@ approveButton.addEventListener("click", () => {
   endGo.hidden = true;
   endDiscard.hidden = true;
   endApprove.hidden = false;
+  endApprove.disabled = false;
   endDialog.showModal();
   endApprove.focus();
 });
 
 endButton.addEventListener("click", () => {
   endGo.hidden = false;
-  const count = pending.length;
+  const count = pending.length + (writing() ? 1 : 0);
+  const waits = chat.some((entry) => unanswered(entry))
+    ? "Your agent is still waiting for an answer."
+    : verdictWaits();
+  endApprove.disabled = waits !== "";
   document.getElementById("endTitle").textContent = count
     ? `Send ${count} ${count === 1 ? "note" : "notes"} and end?`
     : "End this review?";
   document.getElementById("endText").textContent = count
     ? `${count === 1 ? "One note is" : `${count} notes are`} still waiting here. Ending sends ${count === 1 ? "it" : "them"} unless you discard ${count === 1 ? "it" : "them"}.`
-    : "Approve tells your agent the page is done. End stops the review without a verdict.";
+    : waits
+      ? `${waits} Ending now stops the review without a verdict.`
+      : "Approve tells your agent the page is done. End stops the review without a verdict.";
   endGo.textContent = count ? `Send and end` : "End review";
   endDiscard.hidden = count === 0;
   // A verdict over notes still unsent would contradict them, so it is offered only with none left.
@@ -1482,6 +1525,8 @@ endButton.addEventListener("click", () => {
 
 endDialog.addEventListener("close", async () => {
   const choice = endDialog.returnValue;
+  // Spent once read: Escape in WebKit and Firefox closes the next one with the last choice standing.
+  endDialog.returnValue = "";
   if (choice !== "end" && choice !== "discard" && choice !== "approve") return;
   // Discarding drops the note being edited and the one in the card along with the rest.
   if (choice === "discard") {
@@ -1489,26 +1534,41 @@ endDialog.addEventListener("close", async () => {
     closeCompose(false);
   }
   // What the reviewer last typed is what goes, even if they ended mid-edit.
-  if (choice === "end" && !(await saveEdit())) return;
+  if (choice === "end" && !((await saveEdit()) && (await addWritten()))) return;
   problem = null;
   try {
     // As with Send, what ending changed reaches this page on the event stream: the notes, then the end.
     await api("POST", `/api/${key}/end`, {
       by: "user",
-      drafts: choice === "end" ? "send" : "discard",
-      ...(choice === "approve" && { verdict: "approved" }),
+      // Approve names no notes, so the server refuses it over one that arrived behind the dialog.
+      ...(choice === "approve"
+        ? { verdict: "approved" }
+        : { drafts: choice === "end" ? "send" : "discard" }),
     });
   } catch (error) {
-    problem = `Could not end the review: ${error.message}`;
+    problem = `Could not ${choice === "approve" ? "approve" : "end"} the review: ${error.message}`;
     notesChanged();
   }
 });
 
 const sendForm = /** @type {HTMLFormElement} */ (document.getElementById("sendForm"));
 
+/** True from a press of Send until what it sends is settled, so a second press sends nothing twice. */
+let gathering = false;
+
+/** True while the card holds words the reviewer has not added; ones on their way to the server are. */
+function writing() {
+  return Boolean(composing) && !adding && cardText.value.trim() !== "";
+}
+
+/** Adds the note being written, if any, so what leaves with Send or End is all the reviewer wrote. */
+async function addWritten() {
+  return !writing() || (await addNote());
+}
+
 /** The send key: adds the note being written, if any, then sends whatever Send would. */
 async function sendNow() {
-  if (composing && cardText.value.trim() !== "" && !(await addNote())) return;
+  if (adding || !(await addWritten())) return;
   if (!sendButton.disabled) sendForm.requestSubmit();
 }
 
@@ -1548,7 +1608,7 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     sendNow();
   } else if (
-    event.key === "a" &&
+    event.key.toLowerCase() === "a" &&
     !event.metaKey &&
     !event.ctrlKey &&
     // Annotate off closes the card, so A never fires while a note is being written.
@@ -1562,8 +1622,16 @@ document.addEventListener("keydown", (event) => {
 
 sendForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (pending.length === 0) return;
-  if (!(await saveEdit())) return;
+  if (pending.length === 0 || gathering) return;
+  gathering = true;
+  try {
+    if (!(await saveEdit())) return;
+    // One the server refuses, as past the most it holds unsent, stays in the card with the reason, and
+    // the rest go: held back too, they would leave the reviewer no way to make room for it.
+    await addWritten();
+  } finally {
+    gathering = false;
+  }
   sending = pending.map((draft) => draft.id);
   problem = null;
   render();
@@ -1623,10 +1691,18 @@ cardText.addEventListener("keydown", (event) => {
     // Handled here, so said to be: an Escape left unhandled goes on to the browser, which on macOS
     // offers it to its menus, and a headless browser froze whole doing so on the second Escape.
     event.preventDefault();
-    closeCompose(true);
+    cancelNote();
   }
 });
-cardCancel.addEventListener("click", () => closeCompose(true));
+cardCancel.addEventListener("click", cancelNote);
+
+/**
+ * Closes the card once the key or press that asked has been handled: inside its listener Firefox gives
+ * the frame just shown no focus, and the reviewer's next Tab went to the chrome instead of the page.
+ */
+function cancelNote() {
+  queueMicrotask(() => closeCompose(true));
+}
 
 const noteOpen = () => composing !== null || editingNote !== null;
 

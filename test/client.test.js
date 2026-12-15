@@ -23,6 +23,20 @@ test("a start stalled past the probe's timeout does not take a closed port for a
   assert.equal(await refusingServer(dir), null);
 });
 
+test("a daemon that cannot be spawned is reported with the reason, where it ended the CLI", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-client-"));
+  const { execPath } = process;
+  process.execPath = join(dir, "no-such-node");
+  try {
+    await assert.rejects(
+      ensureServer(dir, process.env, 10_000),
+      /server did not start: .* says: spawn .*no-such-node ENOENT/,
+    );
+  } finally {
+    process.execPath = execPath;
+  }
+});
+
 test("a health probe stalled past its timeout still reads a server that proves its token", async () => {
   const token = "b".repeat(64);
   const server = createServer((req, res) => {

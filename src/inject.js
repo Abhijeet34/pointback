@@ -16,6 +16,9 @@ const ASK_AGAIN =
  */
 export function preparePage(html, src) {
   const document = parse(html);
+  const body = find(document, "body");
+  // A frameset stands in place of a body, and each part of it is a document the review never sees.
+  if (!body) throw Object.assign(new Error("a page of frames has no body"), { code: "NO_BODY" });
   const loads = loadsOf(document);
   const script = (parentNode, attrs, text) => {
     const node = {
@@ -38,7 +41,6 @@ export function preparePage(html, src) {
   if (loads.base !== undefined || hasPolicy(head))
     head.childNodes.splice(1, 0, script(head, [sdk, { name: "defer", value: "" }]));
   else {
-    const body = find(document, "body");
     body.childNodes.push(script(body, [sdk]));
   }
   return { html: serialize(document), loads };

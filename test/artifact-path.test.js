@@ -113,3 +113,29 @@ test("a gone file keeps the canonical spelling it had, through its deepest survi
   rmSync(join(root, "img"), { recursive: true });
   assert.equal(canonicalPath(join(root, "img", "a.png")), nested, "a directory gone with it");
 });
+
+test(
+  "a link whose file is gone still names the review that file had",
+  { skip: process.platform === "win32" && "a file link needs a privilege there" },
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-link-"));
+    const file = join(dir, "plan.md");
+    writeFileSync(file, "# Plan");
+    symlinkSync("plan.md", join(dir, "latest.md"));
+    symlinkSync("latest.md", join(dir, "again.md"));
+    const had = canonicalPath(file);
+    assert.equal(canonicalPath(join(dir, "again.md")), had);
+    rmSync(file);
+    assert.equal(canonicalPath(join(dir, "again.md")), had);
+    // A link names its target from the folder it is really in, whichever way that folder was reached.
+    mkdirSync(join(dir, "real", "deep"), { recursive: true });
+    symlinkSync(join("..", "gone.md"), join(dir, "real", "deep", "up.md"));
+    symlinkSync(join(dir, "real", "deep"), join(dir, "alias"));
+    assert.equal(
+      canonicalPath(join(dir, "alias", "up.md")),
+      join(canonicalPath(dir), "real", "gone.md"),
+    );
+    symlinkSync("loop.md", join(dir, "loop.md"));
+    assert.throws(() => canonicalPath(join(dir, "loop.md")), { code: "ELOOP" });
+  },
+);

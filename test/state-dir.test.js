@@ -3,7 +3,17 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
-import { pastSharingViolations, readJson, stateDir, writeJsonAtomic } from "../src/state-dir.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  pastSharingViolations,
+  readJson,
+  readPollCursor,
+  stateDir,
+  writeJsonAtomic,
+  writePollCursor,
+} from "../src/state-dir.js";
+import { envPrefix } from "../src/identity.js";
 import { assertPrivate, loosen, ownerOnly } from "./helpers/private.js";
 
 const scratch = () => mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-state-"));
@@ -89,4 +99,35 @@ test("a write held off by a concurrent reader is retried; any other failure is n
     /EBUSY/,
   );
   assert.equal(forever, 4, "and a reader that never lets go still gives up");
+});
+
+// One map held every file's cursor, so two agents that wrote at once each put back the map they had read,
+// and one lost the other's: its batch was delivered again, and after an eviction its uids repeated.
+test("agents polling different files at once each keep their own cursor", async () => {
+  const dir = stateDir({ [`${envPrefix}STATE_DIR`]: mkdtempSync(join(tmpdir(), "pb-cursors-")) });
+  const module = JSON.stringify(new URL("../src/state-dir.js", import.meta.url).href);
+  const agents = ["/a.md", "/b.md", "/c.md", "/d.md"];
+  await Promise.all(
+    agents.map((file) =>
+      promisify(execFile)(process.execPath, [
+        "--input-type=module",
+        "-e",
+        `import { writePollCursor, readPollCursor } from ${module};
+         for (let uid = 1; uid <= 100; uid += 1) {
+           writePollCursor(${JSON.stringify(dir)}, ${JSON.stringify(file)}, { uid, epoch: "e" });
+           if (readPollCursor(${JSON.stringify(dir)}, ${JSON.stringify(file)})?.uid !== uid) process.exit(1);
+         }`,
+      ]),
+    ),
+  );
+  for (const file of agents) assert.equal(readPollCursor(dir, file)?.uid, 100, file);
+});
+
+test("a cursor an earlier version kept in its one shared map still counts, until the next is written", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pb-cursors-"));
+  writeJsonAtomic(join(dir, "poll-cursor.json"), { "/plan.md": { uid: 7, epoch: "old" } });
+  assert.deepEqual(readPollCursor(dir, "/plan.md"), { uid: 7, epoch: "old", outline: undefined });
+  writePollCursor(dir, "/plan.md", { uid: 8, epoch: "new", outline: "o" });
+  assert.deepEqual(readPollCursor(dir, "/plan.md"), { uid: 8, epoch: "new", outline: "o" });
+  assert.equal(readPollCursor(dir, "/other.md"), undefined);
 });

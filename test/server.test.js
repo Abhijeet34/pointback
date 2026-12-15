@@ -10,9 +10,10 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
-import { Agent, createServer, request } from "node:http";
+import { Agent, createServer, get as httpGet, request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1134,5 +1135,150 @@ test("a waiting poll whose batch was taken is answered with the note behind it w
     await daemon.close();
     rmSync(stateDir, { recursive: true, force: true });
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// Every asset was read whole into memory for each request, and a range was answered with the whole file,
+// which Safari will not play a video from.
+test("an asset answers the byte range a player asks for, and the whole file otherwise", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "pb-asset-"));
+  const page = join(folder, "page.html");
+  const bytes = randomBytes(300_000);
+  writeFileSync(page, "<p>video</p>");
+  writeFileSync(join(folder, "clip.mp4"), bytes);
+  writeFileSync(join(folder, "empty.txt"), "");
+  const opened = await post("/api/sessions", { file: page });
+  const { artifactUrl: at } = await get(`/api/${opened.key}/session`);
+  const ask = async (file, range) => {
+    const res = await fetch(new URL(file, `${base}${at}`), { headers: range ? { range } : {} });
+    return [res.status, res.headers.get("content-range"), Buffer.from(await res.arrayBuffer())];
+  };
+  const size = bytes.length;
+  for (const [range, status, start, end] of [
+    [undefined, 200],
+    ["bytes=0-1", 206, 0, 1],
+    ["bytes=299990-", 206, 299_990, size - 1],
+    ["bytes=-10", 206, size - 10, size - 1],
+    ["bytes=100-999999999", 206, 100, size - 1],
+    ["bytes=9-3", 200],
+    ["bytes=0-1,5-6", 200],
+  ]) {
+    const [was, contentRange, body] = await ask("clip.mp4", range);
+    assert.equal(was, status, `${range}`);
+    assert.equal(contentRange, status === 206 ? `bytes ${start}-${end}/${size}` : null, `${range}`);
+    assert.ok(body.equals(status === 206 ? bytes.subarray(start, end + 1) : bytes), `${range}`);
+  }
+  assert.deepEqual((await ask("clip.mp4", `bytes=${size}-`)).slice(0, 2), [416, `bytes */${size}`]);
+  assert.deepEqual(await ask("empty.txt"), [200, null, Buffer.alloc(0)]);
+});
+
+test("a poll held longer than the idle time is answered before the daemon idles out", async () => {
+  const daemon = await serve({ stateDir: mkdtempSync(join(tmpdir(), "pb-idle-")), idleMs: 600 });
+  try {
+    const at = `http://127.0.0.1:${daemon.port}`;
+    const auth = { authorization: `Bearer ${daemon.token}`, "content-type": "application/json" };
+    const body = JSON.stringify({ file: fixture });
+    await fetch(`${at}/api/sessions`, { method: "POST", headers: auth, body });
+    const polled = await fetch(
+      `${at}/api/poll?file=${encodeURIComponent(realpathSync.native(fixture))}&timeoutMs=1500`,
+      { headers: auth },
+    );
+    assert.equal((await polled.json()).status, "waiting");
+    await until(() => !daemon.server.listening, { what: "the daemon to idle out after the poll" });
+  } finally {
+    await daemon.close();
+  }
+});
+
+// The header says UTF-8, which outranks the page's own <meta>, so the bytes of any other encoding showed
+// as marks in place of every accented letter.
+test("a page in another encoding is served with its own words, named by its mark or its <meta>", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "pb-charset-"));
+  const text = (charset) => `<!doctype html><meta charset="${charset}"><p>Café à Orléans</p>`;
+  for (const [name, bytes] of [
+    ["latin", Buffer.from(text("iso-8859-1"), "latin1")],
+    ["wide", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text("utf-16"), "utf16le")])],
+    ["plain", Buffer.from(text("utf-8"))],
+    ["marked", Buffer.from(`\ufeff${text("iso-8859-1")}`)],
+    ["lies", Buffer.from(text("utf-16"))],
+    ["unknown", Buffer.from(text("klingon"))],
+  ]) {
+    const page = join(folder, `${name}.html`);
+    writeFileSync(page, bytes);
+    const opened = await post("/api/sessions", { file: page });
+    const { artifactUrl: at } = await get(`/api/${opened.key}/session`);
+    assert.match(await (await fetch(`${base}${at}`)).text(), /<p>Café à Orléans<\/p>/, name);
+  }
+});
+
+test("a <frameset> page is refused at open by name, where it opened and then answered 500", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "pb-frames-"));
+  const page = join(folder, "frames.html");
+  writeFileSync(page, '<!doctype html><frameset cols="50%,50%"><frame src="a.html"></frameset>');
+  const res = await fetch(`${base}/api/sessions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ file: page }),
+  });
+  assert.equal(res.status, 415);
+  assert.match((await res.json()).error, /frames\.html is a <frameset>, which cannot be reviewed/);
+});
+
+/** A page beside a 32 MB clip, written before a daemon with a short idle time has started counting. */
+function pageWithClip() {
+  const folder = mkdtempSync(join(tmpdir(), "pb-stalled-"));
+  const page = join(folder, "page.html");
+  const clip = join(folder, "clip.mp4");
+  writeFileSync(page, "<p>video</p>");
+  writeFileSync(clip, Buffer.alloc(32 * 1024 * 1024));
+  return { page, clip };
+}
+
+/** The clip asked for by a reader that takes its first bytes and then no more until told. */
+async function stalledAsset(daemon, page) {
+  const auth = { authorization: `Bearer ${daemon.token}`, "content-type": "application/json" };
+  const at = `http://127.0.0.1:${daemon.port}`;
+  const body = JSON.stringify({ file: page });
+  const opened = await fetch(`${at}/api/sessions`, { method: "POST", headers: auth, body });
+  const { key } = await opened.json();
+  const { artifactUrl } = await (await fetch(`${at}/api/${key}/session`, { headers: auth })).json();
+  const res = await new Promise((resolve, reject) =>
+    httpGet(new URL("clip.mp4", at + artifactUrl), resolve).on("error", reject),
+  );
+  let ended;
+  res.on("error", () => {});
+  res.on("close", () => (ended = res.complete ? "whole" : "cut off"));
+  return { res, ended: () => ended };
+}
+
+test("an asset cut short while it is sent ends its answer, where the reader waited for ever", async () => {
+  const { page, clip } = pageWithClip();
+  const daemon = await serve({ stateDir: mkdtempSync(join(tmpdir(), "pb-cut-")), idleMs: 60_000 });
+  try {
+    const { res, ended } = await stalledAsset(daemon, page);
+    truncateSync(clip, 1024);
+    res.resume();
+    await until(ended, { what: "the answer to end", timeoutMs: 5_000 });
+    assert.equal(ended(), "cut off");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a paused video in a tab walked away from does not keep the daemon up", async () => {
+  const { page } = pageWithClip();
+  // Long enough for a slow runner to ask for the clip, which is the last thing this reader does.
+  const daemon = await serve({
+    stateDir: mkdtempSync(join(tmpdir(), "pb-paused-")),
+    idleMs: 1_500,
+  });
+  try {
+    await stalledAsset(daemon, page);
+    await until(() => !daemon.server.listening, {
+      what: "the daemon to idle out",
+      timeoutMs: 5_000,
+    });
+  } finally {
+    await daemon.close();
   }
 });

@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, openSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
+import { pipeline } from "node:stream";
 import { KEY_PATTERN, TOKEN_PATTERN, resolveAsset } from "./artifact-path.js";
 import {
   ARTIFACT_HEADERS,
@@ -119,15 +120,23 @@ export async function serve({
   // The daemon idles out on inactivity. An open tab keeps it alive by heartbeating while the reviewer
   // is on it, not merely by holding a stream open, so a review left and walked away from releases the
   // process instead of pinning it forever. Every request - a poll, a heartbeat - is that activity.
+  // One still being answered is activity too: a poll is held for minutes, which an idle time set
+  // shorter than that would otherwise cut off under the agent waiting on it. Not so a page's asset: a
+  // paused video holds its answer open for as long as its tab stays, walked away from or not.
+  let answering = 0;
   const touch = () => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => close().then(onIdle), idleMs);
+    idleTimer = setTimeout(() => (answering > 0 ? touch() : close().then(onIdle)), idleMs);
     idleTimer.unref();
   };
 
   const boundPort = () => /** @type {import("node:net").AddressInfo} */ (server.address()).port;
   const server = createServer(async (req, res) => {
     touch();
+    if (req.url?.startsWith("/api/")) {
+      answering += 1;
+      res.on("close", () => (answering -= 1));
+    }
     try {
       await route(req, res, { store, streams, token, port: boundPort(), idleMs, lock });
     } catch (error) {
@@ -289,7 +298,7 @@ async function route(req, res, ctx) {
   }
 
   const artifact = pathname.match(/^\/artifact\/([^/]+)\/([^/]+)\/(.*)$/);
-  if (req.method === "GET" && artifact) return serveArtifact(res, ctx.store, artifact);
+  if (req.method === "GET" && artifact) return serveArtifact(req, res, ctx.store, artifact);
 
   if (pathname.startsWith("/api/")) return api(req, res, url, ctx);
   throw new HttpError(404, "not found");
@@ -312,6 +321,13 @@ async function api(req, res, url, ctx) {
     } catch (error) {
       if (error?.code === "ENOENT") throw new HttpError(404, `no such file: ${body.file}`);
       throw error;
+    }
+    // Said to the agent now, where the reviewer would only meet an error in the tab. Any other failure to
+    // read the page is the tab's to show, as before.
+    try {
+      ctx.store.page(session.key);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 415) throw error;
     }
     const status = reopenStatus(ctx.store, session, body.reopen === true);
     return sendJson(res, 200, {
@@ -454,7 +470,7 @@ function reply(res, answer) {
   sendJson(res, 410, { ...answer, error: `${answer.file} was moved or deleted` });
 }
 
-function serveArtifact(res, store, match) {
+function serveArtifact(req, res, store, match) {
   const [, key, token, rest] = match;
   if (!KEY_PATTERN.test(key) || !TOKEN_PATTERN.test(token)) throw new HttpError(404, "not found");
   const session = store.get(key);
@@ -475,6 +491,57 @@ function serveArtifact(res, store, match) {
     return res.end(body);
   }
   const headers = type.startsWith("font/") ? FONT_HEADERS : ARTIFACT_HEADERS;
-  res.writeHead(200, { ...headers, "content-type": type });
-  res.end(readFileSync(file));
+  serveAsset(req, res, file, { ...headers, "content-type": type });
+}
+
+/**
+ * Sends a file as it is read, so a long video neither fills memory nor holds up every other review,
+ * and the one range of it a player asks for, without which Safari plays none and no browser seeks.
+ */
+function serveAsset(req, res, file, headers) {
+  // Judged on the open file: one swapped for a pipe since its path was checked would never end.
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  const stat = fstatSync(fd);
+  if (!stat.isFile()) {
+    closeSync(fd);
+    throw new HttpError(404, "not found");
+  }
+  const { size } = stat;
+  const range = byteRange(req.headers.range, size);
+  if (range === null || size === 0) {
+    closeSync(fd);
+    res.writeHead(range === null ? 416 : 200, {
+      ...headers,
+      "content-length": 0,
+      ...(range === null && { "content-range": `bytes */${size}` }),
+    });
+    return res.end();
+  }
+  const { start, end } = range ?? { start: 0, end: size - 1 };
+  res.writeHead(range ? 206 : 200, {
+    ...headers,
+    "accept-ranges": "bytes",
+    "content-length": end - start + 1,
+    ...(range && { "content-range": `bytes ${start}-${end}/${size}` }),
+  });
+  const { socket } = req;
+  const bytes = createReadStream(file, { fd, start, end });
+  // A reader that leaves, or a file that fails midway, ends both; the headers have gone by then. A file
+  // cut short as it was sent ends without an error, and its reader would wait for the rest for ever.
+  pipeline(bytes, res, () => {
+    if (bytes.bytesRead < end - start + 1) socket.destroy();
+  });
+}
+
+/** The single byte range asked for: undefined for the whole file, null for one the file cannot meet. */
+function byteRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header ?? "");
+  if (!match || (match[1] === "" && match[2] === "")) return undefined;
+  const last = Number(match[2]);
+  if (match[1] === "")
+    return last === 0 || size === 0 ? null : { start: Math.max(0, size - last), end: size - 1 };
+  const start = Number(match[1]);
+  if (match[2] !== "" && last < start) return undefined;
+  if (start >= size) return null;
+  return { start, end: match[2] === "" ? size - 1 : Math.min(last, size - 1) };
 }

@@ -323,7 +323,7 @@ export async function launchBrowser(executable, { width = 1200, height = 800 } =
     /** The build the browser reports, `Chrome/155.0.8059.40` for Brave 1.97.56: the path names no build. */
     product: browser.product,
     /** A tab at the launch size, or at `viewport` for a case about one width. */
-    async page(url, viewport = { width, height }) {
+    async page(url, viewport = { width, height }, loadMs = LOAD_MS) {
       const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
       const { sessionId } = await browser.send("Target.attachToTarget", {
         targetId,
@@ -338,7 +338,7 @@ export async function launchBrowser(executable, { width = 1200, height = 800 } =
           deviceScaleFactor: 1,
           mobile: false,
         });
-        await page.navigate(url);
+        await page.navigate(url, loadMs);
       } catch (error) {
         // Nobody else holds this tab yet, so a failed first load would leave it open for good.
         await page.close().catch(() => {});
@@ -538,9 +538,10 @@ class Page {
   /**
    * Waits on the load and the command together: Chromium answers Page.navigate only once the
    * document does, so a load that times out first would otherwise reject with nobody listening.
+   * `ms` shortens the wait for the load, for a test of that wait.
    */
-  async navigate(url) {
-    await this.explained(Promise.all([this.loaded(), this.send("Page.navigate", { url })]));
+  async navigate(url, ms) {
+    await this.explained(Promise.all([this.loaded(ms), this.send("Page.navigate", { url })]));
   }
 
   /** A real reload, since navigating to the same URL with a different fragment loads nothing. */
@@ -548,7 +549,7 @@ class Page {
     await this.explained(Promise.all([this.loaded(), this.send("Page.reload")]));
   }
 
-  loaded() {
+  loaded(ms = LOAD_MS) {
     return new Promise((resolve, reject) => {
       const settle = (fn, value) => {
         clearTimeout(timer);
@@ -563,8 +564,8 @@ class Page {
         }
       };
       const timer = setTimeout(
-        () => settle(reject, new Error(`waited ${LOAD_MS} ms for the page to fire its load event`)),
-        LOAD_MS,
+        () => settle(reject, new Error(`waited ${ms} ms for the page to fire its load event`)),
+        ms,
       );
       this.browser.listeners.push(listener);
     });
@@ -680,7 +681,8 @@ class Page {
    */
   async describe() {
     // `presence` reads `lost` or `gone` while the event stream is down, the agent's state while up.
-    const shown = await Promise.race([
+    // Begun with the frame trees below: a tab that answers neither costs one DESCRIBE_MS, not two.
+    const showing = Promise.race([
       this.eval(`JSON.stringify({
         status: document.getElementById("status")?.textContent,
         notice: document.getElementById("notice")?.hidden === false
@@ -710,6 +712,7 @@ class Page {
       ),
     );
     for (const tree of trees) if (tree) walk(tree);
+    const shown = await showing;
     const list = (items) =>
       items.length ? items.map((item) => `\n    ${item}`).join("") : " none";
     return (

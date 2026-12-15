@@ -53,7 +53,7 @@ Notes already sent before the file went are still delivered first.
 A final batch arrives as `feedback` with `session_ended: true`, so the last notes are never lost to the end of the session.
 
 Every answer but `gone` carries `next_step`, which names the exact command to run next, so an agent that follows it runs the same loop as one that read the skill.
-Only the reviewer approves, from the End review dialog, and only with no note left unsent; an approved review answers `ended` with `verdict: "approved"`, and its `next_step` says the page is done.
+Only the reviewer approves, beside Send or in the End review dialog, and only with no note unsent or still being written; an approved review answers `ended` with `verdict: "approved"`, and its `next_step` says the page is done.
 
 Delivery is at-least-once.
 A batch stays on the queue until the poll that took it succeeds, and `pointback poll` acknowledges each batch on the next poll, so a poll whose response never arrived (a dropped connection, a killed poller) redelivers the identical batch rather than dropping it.
