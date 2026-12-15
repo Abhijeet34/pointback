@@ -14,9 +14,9 @@ The agent has opened the page with `pointback <file>` and a browser tab shows it
    Each note is a numbered pin on the page and the same number in the margin; pressing either one leads to the other, and a note not yet sent can be edited where it stands.
 1. Send, or end.
    When the reviewer is done, End review closes the loop and sends whatever is still queued in the same step.
-   With nothing left unsent, the same dialog offers Approve, which tells the agent the page is done.
+   With nothing left unsent and no question from the agent left unanswered, Approve beside Send, or in the same dialog, tells the agent the page is done.
 1. Read what changed.
-   Once the agent saves its edits, every block whose text changed since the last Send has a bar at the left edge of the page, and the margin says how many there are.
+   Once the agent saves its edits, every block whose text changed since the last Send has a green bar at the left edge of the page, and the margin counts them, with Previous and Next to step through.
 
 ### Controls
 
