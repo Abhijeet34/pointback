@@ -131,6 +131,41 @@ li > p {
   margin-bottom: var(--hw-space-8);
 }
 
+/* A task's box stands where its bullet would, and takes no accent, which is the notes' own. It is
+   inside the item and lets a press through, so a note on it is on the task, never on an empty box. */
+.task-item {
+  margin-left: -1.25em;
+  padding-left: 1.25em;
+  list-style: none;
+}
+
+.task {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.9em;
+  height: 0.9em;
+  margin: 0 0.35em 0 -1.25em;
+  border: var(--hw-border-w) solid var(--hw-text-muted);
+  border-radius: 0.2em;
+  vertical-align: -0.1em;
+  pointer-events: none;
+}
+
+.task[data-done] {
+  background: var(--hw-text-muted);
+}
+
+.task[data-done]::after {
+  content: "";
+  display: block;
+  width: 0.25em;
+  height: 0.5em;
+  margin: 0.03em auto 0;
+  border: solid var(--hw-bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
 blockquote {
   margin-left: 0;
   padding-left: var(--hw-space-16);

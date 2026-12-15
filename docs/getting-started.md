@@ -37,6 +37,7 @@ Each note is a numbered pin on the page and the same number in the margin; press
 
 The agent runs `pointback poll plan.html` and receives each note as JSON with the element's CSS selector, tag name and visible text, plus the anchor that finds a passage or a cell again after the page has been rewritten.
 `poll` waits 60000 ms unless `--timeout-ms` says otherwise, and at most 600000.
+The `next_step` of an open and of each batch asks for 300000, because every wait that ends with nothing costs the agent a turn.
 
 ## 5. Answer each note
 

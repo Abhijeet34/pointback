@@ -9,7 +9,7 @@ const ASK_AGAIN =
 
 /**
  * Parses a page once for both of the daemon's uses of it: the page as served, and what it loads, for
- * `assetsOutside`. The SDK script goes last in its body and the script that asks again for a refused
+ * `assetsOutside`. The SDK script goes last in its body, or ahead of a <base> or a policy, and the script that asks again for a refused
  * stylesheet first in its head, before any link it watches. Each goes in as a DOM node, so no
  * artifact byte sequence (an unclosed comment, a stray script) can swallow or reshape it, and the
  * artifact's own markup is re-emitted by the parser rather than spliced.
@@ -31,10 +31,29 @@ export function preparePage(html, src) {
   };
   const head = find(document, "head");
   head.childNodes.unshift(script(head, [], ASK_AGAIN));
-  const body = find(document, "body");
-  body.childNodes.push(script(body, [{ name: "src", value: src }]));
+  const sdk = { name: "src", value: src };
+  // A <base> would move the SDK's address, and a policy in a <meta> refuse it, but neither reaches a
+  // script ahead of it. Only such a page pays for that: a deferred script announces the page so late
+  // that its load can overtake it, and the chrome then asks for the page once more.
+  if (loads.base !== undefined || hasPolicy(head))
+    head.childNodes.splice(1, 0, script(head, [sdk, { name: "defer", value: "" }]));
+  else {
+    const body = find(document, "body");
+    body.childNodes.push(script(body, [sdk]));
+  }
   return { html: serialize(document), loads };
 }
+
+/** Whether the head sets a Content-Security-Policy, the one place a <meta> can. */
+const hasPolicy = (head) =>
+  head.childNodes.some(
+    ({ tagName, attrs }) =>
+      tagName === "meta" &&
+      attrs.some(
+        ({ name, value }) =>
+          name === "http-equiv" && value.trim().toLowerCase() === "content-security-policy",
+      ),
+  );
 
 function find(node, name) {
   for (const child of node.childNodes ?? []) {

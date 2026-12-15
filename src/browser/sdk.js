@@ -37,18 +37,30 @@
       :host { --hw-on-accent: oklch(0.165 0.012 260); --hw-accent-text: oklch(0.663 0.12 230); --hw-surface: oklch(0.195 0.012 260); --hw-focus: oklch(0.516 0.102 230); --halo: oklch(0.165 0.012 260); }
     }`;
 
+  // A constructed sheet, since a page whose own policy allows no inline style refuses a <style> here too
+  // and its pins would stand unstyled over its first words.
+  function paint(root, layer, css) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    root.adoptedStyleSheets = [sheet];
+    const element = document.createElement("div");
+    element.className = layer;
+    root.append(element);
+  }
+
   // Only the selection highlight lives in the artifact; the note card lives in the chrome, so the
   // artifact never composes the reviewer's instruction. See selectTarget below and chrome.js.
   const host = document.createElement("div");
   host.style.cssText = "all:initial;position:fixed;inset:0 auto auto 0;z-index:2147483647";
   const shadow = host.attachShadow({ mode: "closed" });
-  shadow.innerHTML = `
-    <style>
+  paint(
+    shadow,
+    "boxes",
+    `
       ${ROLES}
       :host { font: 14px/1.4 system-ui, sans-serif; }
-      .box { position: fixed; pointer-events: none; border: 2px solid var(--ring); border-radius: 3px; box-shadow: 0 0 0 2px oklch(from var(--ring) l c h / 0.25); }
-    </style>
-    <div class="boxes"></div>`;
+      .box { position: fixed; pointer-events: none; border: 2px solid var(--ring); border-radius: 3px; box-shadow: 0 0 0 2px oklch(from var(--ring) l c h / 0.25); }`,
+  );
   const boxes = /** @type {HTMLElement} */ (shadow.querySelector(".boxes"));
 
   // One numbered pin per note, drawn from what the chrome sends: where the note points, its number
@@ -81,8 +93,10 @@
   pinHost.style.cssText =
     "all:initial;position:absolute;inset:0 auto auto 0;width:0;height:0;z-index:2147483647";
   const pinRoot = pinHost.attachShadow({ mode: "closed" });
-  pinRoot.innerHTML = `
-    <style>
+  paint(
+    pinRoot,
+    "pins",
+    `
       ${ROLES}
       .pin { position: absolute; box-sizing: border-box; display: grid; place-items: center; min-width: ${PIN}px; height: ${PIN}px; padding: 0 4px; border: 0; border-radius: 50% 50% 50% 2px; background: var(--hw-accent); color: var(--hw-on-accent); font: 700 12px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; cursor: pointer; box-shadow: 0 0 0 2px var(--halo); }
       .pin[hidden] { display: none; }
@@ -91,9 +105,8 @@
       .pin[data-state="question"] { background: var(--hw-amber-9); color: var(--hw-on-solid); }
       .pin[data-state="declined"] { background: var(--hw-gray-9); color: var(--hw-on-solid); }
       .pin[data-active] { box-shadow: 0 0 0 2px var(--halo), 0 0 0 5px var(--hw-accent); }
-      .pin:focus-visible { outline: 2px solid var(--hw-focus); outline-offset: 2px; box-shadow: 0 0 0 6px var(--halo); }
-    </style>
-    <div class="pins"></div>`;
+      .pin:focus-visible { outline: 2px solid var(--hw-focus); outline-offset: 2px; box-shadow: 0 0 0 6px var(--halo); }`,
+  );
   const pinLayer = /** @type {HTMLElement} */ (pinRoot.querySelector(".pins"));
   /** @type {{ n: number, state: string, selector: string, tag: string, text: string, target?: any, button: HTMLButtonElement, anchor: Element | Range | null }[]} */
   let pins = [];
@@ -857,16 +870,22 @@
     Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
 
   // Whether a row at `spot` reads as on something else: its first pin stands nearer the box of a
-  // control, picture, code block or table other than its target than the target's own boxes.
+  // control, picture, code block or table other than its target than the target's own boxes, or it
+  // stands level with other words close by and none of the target's, as one above an item in a tight
+  // list does at the end of the item before it.
+  const REACH = 3 * PIN;
   const strays = (spot, { width }, avoid, element, own) => {
     const x = spot.left + Math.min(width, PIN) / 2;
     const y = spot.top + PIN / 2;
     const near = Math.min(...own.map((r) => distance(x, y, r)));
-    return avoid.some(
-      ({ rect, owner }) =>
-        owner &&
-        !(owner === element || owner.contains(element) || element.contains(owner)) &&
-        distance(x, y, rect) < near,
+    const level = (r) => y > r.top && y < r.bottom;
+    const astray = !own.some(level);
+    return avoid.some(({ rect, owner, words }) =>
+      words
+        ? astray && level(rect) && distance(x, y, rect) < REACH
+        : owner &&
+          !(owner === element || owner.contains(element) || element.contains(owner)) &&
+          distance(x, y, rect) < near,
     );
   };
 
@@ -975,7 +994,7 @@
       const range = document.createRange();
       range.selectNodeContents(text);
       for (const rect of range.getClientRects())
-        if (rect.width > 0 && rect.height > 0) found.push({ rect, owner: null });
+        if (rect.width > 0 && rect.height > 0) found.push({ rect, owner: null, words: true });
     }
     for (const owner of document.body.querySelectorAll(SOLID)) {
       const rect = owner.getBoundingClientRect();

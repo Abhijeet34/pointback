@@ -72,3 +72,17 @@ test("the assets a page loads from above its root are named as the page wrote th
     ["site.css"],
   );
 });
+
+test("a page with a <base> or a policy of its own gets the SDK ahead of both, deferred", () => {
+  for (const tag of [
+    '<base href="https://other.example/">',
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'">`,
+  ]) {
+    const out = injectSdk(`<head>${tag}</head><body><p>hi</p></body>`, "/sdk.js");
+    assert.match(
+      out,
+      /<head><script>[^<]+<\/script><script src="\/sdk.js" defer=""><\/script><(base|meta) /,
+    );
+    assert.equal(out.match(/sdk\.js/g).length, 1);
+  }
+});
