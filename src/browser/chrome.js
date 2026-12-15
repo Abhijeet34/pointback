@@ -23,6 +23,11 @@ const endGo = document.getElementById("endGo");
 const endDiscard = /** @type {HTMLButtonElement} */ (document.getElementById("endDiscard"));
 const endApprove = /** @type {HTMLButtonElement} */ (document.getElementById("endApprove"));
 const changedLine = document.getElementById("changed");
+const changesBox = document.getElementById("changes");
+let changeAt = -1;
+const approveButton = /** @type {HTMLButtonElement} */ (document.getElementById("approve"));
+const tallyLine = document.getElementById("tally");
+const approveReasonLine = document.getElementById("approveReason");
 const presencePill = document.getElementById("presence");
 const presenceText = document.getElementById("presenceText");
 const card = /** @type {HTMLFormElement} */ (document.getElementById("card"));
@@ -516,6 +521,22 @@ function render() {
   renderReason();
   // Ending is a call to the review, so it waits for the connection as Send does.
   endButton.disabled = ended !== null || fileGone || offline;
+  // Approve is offered once there is something to pass and nothing unsent to contradict it.
+  // Approve keeps its place beside Send while the review is open, and says what holds it shut.
+  approveButton.hidden = ended !== null || fileGone;
+  // A verdict over an unsent note or an unanswered question would contradict them.
+  approveButton.disabled = offline || count > 0 || asking || sending !== null;
+  setText(
+    approveReasonLine,
+    ended || fileGone
+      ? ""
+      : count > 0
+        ? `Approve opens once ${count === 1 ? "the unsent note is" : "the unsent notes are"} sent or removed.`
+        : asking
+          ? "Approve opens once you answer your agent's question."
+          : "",
+  );
+  setText(tallyLine, ended ? "" : tally(count));
   // A failure the reviewer needs to see outlives the render that would otherwise write over it.
   setText(
     statusLine,
@@ -705,6 +726,7 @@ for (const type of ["online", "offline"]) addEventListener(type, () => session &
 
 /** One line at the top of the margin for whatever has taken the page out of its normal state. */
 function renderNotice() {
+  notice.dataset.tone = ended?.verdict === "approved" && !fileGone ? "success" : "";
   const [text, action] = fileGone
     ? ["The file was moved or deleted, so this review cannot go on.", false]
     : ended
@@ -820,6 +842,8 @@ function mark(entry, sent, n) {
   li.classList.toggle("shown", n === shownNote);
   li.classList.toggle("editing", edited);
   li.dataset.state = noteState(entry, sent);
+  // A question the reviewer has not answered is the one note waiting on them.
+  li.toggleAttribute("data-open", sent && unanswered(entry));
   if (sent) li.dataset.uid = String(entry.uid);
   else li.dataset.id = entry.id;
   // The number and what the note points at are one button: pressing it shows the place on the page.
@@ -868,8 +892,9 @@ function mark(entry, sent, n) {
     });
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "hw-btn hw-btn--quiet hw-btn--sm hw-btn--icon mark-remove";
-    remove.textContent = "×";
+    // A word, as Edit beside it is: the house ships no icon set, and a glyph standing in for one is a guess.
+    remove.className = "hw-btn hw-btn--quiet hw-btn--sm mark-remove";
+    remove.textContent = "Remove";
     remove.setAttribute("aria-label", `Remove note ${n}`);
     remove.addEventListener("click", () =>
       changeDrafts("remove the note", "DELETE", `/api/${key}/drafts/${entry.id}`),
@@ -956,7 +981,7 @@ async function saveEdit() {
   const { id, value } = editingNote;
   const prompt = value.trim();
   if (prompt === "") {
-    problem = "A note cannot be empty. Remove it with × instead.";
+    problem = "A note cannot be empty. Remove it instead.";
     render();
     return false;
   }
@@ -1314,11 +1339,13 @@ window.addEventListener("message", (event) => {
     shownStructure = data.structure;
     shownBlocks = digests(data.blocks);
     shownChanged = Number.isInteger(data.changed) && data.changed > 0 ? data.changed : 0;
+    changeAt = -1;
+    changesBox.hidden = shownChanged === 0;
     setText(
       changedLine,
       shownChanged === 0
         ? ""
-        : `${shownChanged === 1 ? "One place has" : `${shownChanged} places have`} changed since you last sent, marked at the left edge of the page.`,
+        : `${shownChanged === 1 ? "1 change" : `${shownChanged} changes`} since you sent, marked at the left edge.`,
     );
     document.body.dataset.revision = String(shownRevision);
     delete document.body.dataset.page;
@@ -1397,7 +1424,47 @@ takeOverButton.addEventListener("click", () => {
   stream?.close();
 });
 
+/** What is still open, as counts the reviewer can act on: questions first, then unsent, with the agent, done. */
+function tally(count) {
+  const questions = chat.filter((entry) => unanswered(entry)).length;
+  const waiting = chat.filter((entry) => !entry.reply).length;
+  const settled = chat.filter((entry) => entry.reply && entry.reply.status !== "question").length;
+  return [
+    [questions, "question", "questions"],
+    [count, "unsent", "unsent"],
+    [waiting, "with your agent", "with your agent"],
+    [settled, "answered", "answered"],
+  ]
+    .filter(([n]) => n > 0)
+    .map(([n, one, many]) => `${n} ${n === 1 ? one : many}`)
+    .join(", ");
+}
+
+for (const [id, step] of /** @type {[string, number][]} */ ([
+  ["changePrev", -1],
+  ["changeNext", 1],
+])) {
+  document.getElementById(id).addEventListener("click", () => {
+    changeAt = changeAt === -1 && step === -1 ? shownChanged - 1 : changeAt + step;
+    changeAt = ((changeAt % shownChanged) + shownChanged) % shownChanged;
+    post({ type: "change", i: changeAt });
+    setText(changedLine, `Change ${changeAt + 1} of ${shownChanged}, marked at the left edge.`);
+  });
+}
+
+approveButton.addEventListener("click", () => {
+  document.getElementById("endTitle").textContent = "Approve this page?";
+  document.getElementById("endText").textContent =
+    "Your agent is told the page is done and stops waiting for notes.";
+  endGo.hidden = true;
+  endDiscard.hidden = true;
+  endApprove.hidden = false;
+  endDialog.showModal();
+  endApprove.focus();
+});
+
 endButton.addEventListener("click", () => {
+  endGo.hidden = false;
   const count = pending.length;
   document.getElementById("endTitle").textContent = count
     ? `Send ${count} ${count === 1 ? "note" : "notes"} and end?`
@@ -1408,7 +1475,7 @@ endButton.addEventListener("click", () => {
   endGo.textContent = count ? `Send and end` : "End review";
   endDiscard.hidden = count === 0;
   // A verdict over notes still unsent would contradict them, so it is offered only with none left.
-  endApprove.hidden = count > 0;
+  endApprove.hidden = count > 0 || chat.some((entry) => unanswered(entry));
   endGo.classList.toggle("hw-btn--accent", count > 0);
   endDialog.showModal();
 });

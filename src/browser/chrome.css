@@ -94,11 +94,15 @@ body {
   width: var(--hw-icon);
   height: var(--hw-icon);
   flex: none;
-  stroke: var(--hw-text);
 }
 
+.brand-mark .pin {
+  fill: var(--hw-text);
+}
+
+/* The house's mid accent, the one step that keeps 3:1 against the ink pin in both schemes. */
 .brand-mark .dot {
-  fill: var(--hw-accent);
+  fill: var(--hw-focus);
 }
 
 .bar-name {
@@ -285,9 +289,39 @@ body {
   padding-bottom: 0;
 }
 
-/* Said under the status line, about the page rather than the notes. */
+/* About the page rather than the notes: what the agent changed since the last send, and a way
+   to step through it, since a long page hides most of its marks below the fold. */
+.changes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--hw-space-8);
+  padding-right: var(--hw-space-16);
+}
+
+.changes[hidden] {
+  display: none;
+}
+
+/* Ink, keyed by a swatch of the bar it explains: green alone already means done and approved here. */
 .margin-changed {
+  flex: 1 1 12rem;
   padding-top: 0;
+}
+
+.margin-changed::before {
+  content: "";
+  display: inline-block;
+  width: 0.25rem;
+  height: 0.9em;
+  margin-right: var(--hw-space-8);
+  background: var(--hw-insert);
+  vertical-align: -0.1em;
+}
+
+.changes-step {
+  display: inline-flex;
+  gap: var(--hw-space-4);
 }
 
 /* With nothing to say the line goes, and the notes keep the space it gave them. */
@@ -370,6 +404,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* The note waiting on the reviewer, in the house warning roles, so it outranks every settled one. */
+.mark[data-open] {
+  border-color: var(--hw-warning-line);
+  background: var(--hw-warning-fill);
+}
+
 .mark[data-state="queued"] .mark-number {
   background: var(--hw-surface);
   color: var(--hw-accent-text);
@@ -446,8 +486,33 @@ body {
   border-top: var(--hw-border-w) solid var(--hw-line);
 }
 
+/* The decision lives here: Send for another round, Approve to pass the page. */
+.send-row {
+  display: flex;
+  gap: var(--hw-space-8);
+}
+
 .send-button {
-  width: 100%;
+  flex: 1;
+}
+
+/* What is still open, as a ledger: counts in tabular figures, each named. */
+.tally {
+  margin: 0 0 var(--hw-space-8);
+  color: var(--hw-text-muted);
+  font-size: var(--hw-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.tally:empty {
+  display: none;
+}
+
+/* An approved review is the one good ending, so it says so in the success roles. */
+.notice[data-tone="success"] {
+  border-bottom-color: var(--hw-success-line);
+  background: var(--hw-success-fill);
+  color: var(--hw-success);
 }
 
 /* Presence is a fact about the agent, so it reads as a label, never as something to press. */

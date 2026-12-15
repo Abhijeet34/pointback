@@ -43,7 +43,7 @@ Playwright's WebKit is the engine Safari is built on rather than Safari itself; 
 ### Name, mark and house design
 
 The product name lives in `package.json` and is derived everywhere else through `src/identity.js`; `test/identity.test.js` fails if it appears anywhere else under `src/`.
-The mark is `src/browser/icon.svg`, a point and the return that carries it back, drawn on a 16px grid so the tab icon stays crisp; it follows the tab strip's light or dark scheme, and the same paths are inlined in `chrome.html` beside the wordmark.
+The mark is `src/browser/icon.svg`, the house pin answered: its square corner is the point and the dot at its centre the answer, drawn on a 16px grid so the tab icon stays crisp; it follows the tab strip's light or dark scheme, and the same paths are inlined in `chrome.html` beside the wordmark.
 `src/browser/icon-32.png` is the fallback for browsers that take no SVG tab icon, rendered from the SVG with `rsvg-convert -w 32 -h 32 src/browser/icon.svg -o src/browser/icon-32.png`; regenerate it whenever the SVG changes.
 The chrome is built from the house design system, [halderworks-design](https://github.com/Abhijeet34/halderworks-design): its buttons, switch, popover, dialog, notes, pins, segmented control and text areas are the house components, and `chrome.css` lays them out with the house roles and scales alone; its only colour literal is `--paper`, which stands in for the page under review until that page paints its own ground.
 Every size is rem on the house ramp, so `data-text-size` on `<html>` (13 to 22 px at the root) grows the whole chrome.
