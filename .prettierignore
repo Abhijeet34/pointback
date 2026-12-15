@@ -25,7 +25,7 @@ CODE_OF_CONDUCT.md
 .github/ISSUE_TEMPLATE
 .github/PULL_REQUEST_TEMPLATE.md
 
-# The house design system's files, vendored byte for byte and pinned by digest in
-# src/browser/house/pin.json (scripts/sync-house.js); a reflow here is drift.
+# The chrome's token and component sheets, one declaration and its comment to a
+# line; a reflow would break each comment from what it describes.
 src/browser/house/*.css
 src/browser/house/*.js

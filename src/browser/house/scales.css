@@ -1,11 +1,9 @@
-/* Halderworks scales, identical for every brand: type, space, control sizes and motion, the
-   viewer's text size, and the density, touch and reduced-motion blocks that move them; then
-   the strokes, icon sizes, layout, stacking order and shadows every brand shares. A brand's own
-   faces, radii and icon stroke are in its ramps/tokens/<brand>.tokens.css.
-   Load after ramps/roles.css. Type, space and control sizes are in rem, so the text-size setting
-   moves every step, every control and every component's inner space together; page gutters,
-   breakpoints and containers stay px. tools/export.py reads this file into exports/; the
-   comment on each line is the description the exports carry. */
+/* Scales: type, space, control sizes and motion, the viewer's text size, and the density, touch
+   and reduced-motion blocks that move them; then the strokes, icon sizes, layout, stacking order
+   and shadows. The faces, radii and icon stroke are in brand.tokens.css. Load after roles.css.
+   Type, space and control sizes are in rem, so the text-size setting moves every step, every
+   control and every component's inner space together; page gutters, breakpoints and containers
+   stay px. */
 
 :root {
   /* ---- type: one ramp in rem; px at the default size M ---- */
@@ -137,7 +135,7 @@ html[data-text-size="xxl"] { font-size: 137.5%; }
   [data-density="compact"] { --hw-control-h: max(44px, var(--hw-control-h-sm)); }
 }
 
-/* Reduced motion removes movement, not feedback (design/40-motion.md). */
+/* Reduced motion removes movement, not feedback. */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --hw-duration-fast: 100ms;
