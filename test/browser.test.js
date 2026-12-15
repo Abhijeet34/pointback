@@ -20,9 +20,9 @@ import { randomBytes } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { after, afterEach, before, test } from "node:test";
+import { after, afterEach, before, test as nodeTest } from "node:test";
 import { pidAlive } from "../src/daemon-lock.js";
 import { envPrefix } from "../src/identity.js";
 import { limits } from "../src/limits.js";
@@ -36,6 +36,17 @@ import {
 import { cli, fixture, isolatedEnv } from "./helpers/env.js";
 import { contrast, decodePng } from "./helpers/png.js";
 import { until } from "./helpers/wait.js";
+
+// `node --test` runs files side by side and the tests of one file in turn, so `npm test` runs this file
+// as two halves in two processes, each with a browser and a daemon of its own: here to SECOND_HALF, and
+// the rest through browser-2.test.js. Started any other way this file runs whole, so a test picked by
+// name from it is always found.
+const secondHalf = basename(process.argv[1]) === "browser-2.test.js";
+const halved = secondHalf || process.env.npm_lifecycle_event === "test";
+let inSecondHalf = false;
+const test = (...args) => {
+  if (!halved || inSecondHalf === secondHalf) nodeTest(...args);
+};
 
 // Where the artifact's own coordinates start: inside the frame's border, which the inset mount draws.
 const FRAME_BOX = `(() => {
@@ -3542,6 +3553,10 @@ for (const [after, first] of REFUSED_FIRST) {
     },
   );
 }
+
+// SECOND_HALF: half the suite's time is behind this line. Keep tests that depend on each other on one side.
+inSecondHalf = true;
+
 test(
   "a reload still loading when an answer card opens goes out with the page, and the page comes back at the new revision once the card is done",
   { skip: !executable && "no browser found" },
