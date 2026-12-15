@@ -1404,8 +1404,7 @@ async function focusCallsReview() {
 }
 
 // The cover's line while the page is out for the open note.
-const UNLOADED_LINE =
-  "This page was unloaded so it cannot take the keyboard from your note. It comes back when you finish the note.";
+const UNLOADED_LINE = "Page hidden while you type. It comes back when you finish the note.";
 // The line over a page unloaded for a note whose file has gone, which no reload can bring back.
 const GONE_LINE = "The file was moved or deleted, so there is no page to show.";
 // The note has the focus, the page's frame is out of view, and the cover says why.
@@ -5025,6 +5024,304 @@ const END_PAINT = `JSON.stringify({
   cursor: getComputedStyle(document.getElementById('end')).cursor,
 })`;
 
+/** Each note in the margin, in its order there: its number's middle on screen and the gap above it. */
+const MARGIN_LEVEL = `JSON.stringify((() => {
+  const frame = document.getElementById('artifact');
+  const box = frame.getBoundingClientRect();
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  let above = null;
+  const notes = [...document.querySelectorAll('#marks > .mark')].map((li) => {
+    const own = li.getBoundingClientRect();
+    const number = li.querySelector('.mark-number').getBoundingClientRect();
+    const note = { n: Number(li.dataset.n), y: number.top + number.height / 2,
+      gap: above === null ? null : own.top - above };
+    above = own.bottom;
+    return note;
+  });
+  return { notes, pageTop: box.top + frame.clientTop, gap: 0.875 * rem,
+    margin: document.getElementById('marginBody').scrollTop, page: Number(document.body.dataset.scroll ?? 0),
+    leaders: [...document.querySelectorAll('#leaders path')].map((p) => Number(p.dataset.n)).sort(),
+    open: [...document.querySelectorAll('#openLine path')].map((p) => Number(p.dataset.n)) };
+})())`;
+
+// The margin is the page's proof margin: a note is read beside what it points at, so it hangs level
+// with its pin, or as near below as the note above leaves room, and stays so as the page scrolls.
+test(
+  "beside the page each note hangs level with its pin or just below the note above, in the page's order, and follows its scroll",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const { session } = (await cli([file], lab.env)).json();
+    // Written out of the page's order: note 3 is on the title, above the other two.
+    for (const [selector, prompt] of [
+      ["#p1", "Say which three steps"],
+      ["#rollback", "Name the trigger"],
+      ["#title", "Shorter"],
+    ]) {
+      await api(session, "POST", "drafts", {
+        draft: { prompt, selector, tag: "p", text: selector },
+      });
+    }
+    const { page, artifact } = await openReview(session.url, { width: 1280, height: 800 });
+    await page.waitFor(
+      "[...document.querySelectorAll('#marks > .mark')].map((li) => li.dataset.n).join() === '3,1,2'",
+    );
+    const level = async () => {
+      const read = JSON.parse(await page.eval(MARGIN_LEVEL));
+      const pins = Object.fromEntries(
+        (await pinsOn(artifact)).map((pin) => [
+          parseInt(pin.name.slice(5), 10),
+          read.pageTop + (pin.top + pin.bottom) / 2,
+        ]),
+      );
+      return { read, pins };
+    };
+    // Each note is level with its pin, unless what stands above it in the margin pushed it down: the
+    // note above, and then it stands one gap below that note, never further, or for the first, the
+    // margin's head. Every pin in view has its line in the gutter.
+    const placed = ({ read, pins }) =>
+      read.notes.every(
+        (note) =>
+          pins[note.n] === undefined ||
+          Math.abs(note.y - pins[note.n]) <= 1 ||
+          (note.y > pins[note.n] && (note.gap === null || Math.abs(note.gap - read.gap) <= 1)),
+      );
+    let last;
+    await until(async () => placed((last = await level())), {
+      what: "the notes level with their pins",
+    }).catch((error) => {
+      throw new Error(`${error.message}; last read ${JSON.stringify(last)}`);
+    });
+    const first = await level();
+    assert.deepEqual(
+      first.read.leaders,
+      [1, 2, 3].filter((n) => first.pins[n] < 800),
+    );
+    assert.ok(
+      first.read.notes.slice(1).every((note) => note.gap >= first.read.gap - 1),
+      `no note stands closer than the gap to the one above: ${JSON.stringify(first.read.notes)}`,
+    );
+
+    // Scrolled down the page, the margin scrolls as far, and the notes stay level with their pins.
+    await artifact.eval("document.getElementById('rollback').scrollIntoView({ block: 'center' })");
+    await page.waitFor(
+      `(() => { const m = document.getElementById('marginBody'); const y = Number(document.body.dataset.scroll);
+        return y > 0 && Math.abs(m.scrollTop - Math.min(y, m.scrollHeight - m.clientHeight)) < 1; })()`,
+    );
+    await until(async () => placed((last = await level())), {
+      what: "the notes level after the scroll",
+    }).catch((error) => {
+      throw new Error(`${error.message}; last read ${JSON.stringify(last)}`);
+    });
+
+    // Shown from the margin, a note's line alone crosses the page, from its pin.
+    await clickOn(page, "document.querySelector('#marks > [data-n=\"2\"] .mark-target')");
+    await page.waitFor("document.querySelector('#openLine path[data-n=\"2\"]') !== null");
+    assert.deepEqual(JSON.parse(await page.eval(MARGIN_LEVEL)).open, [2]);
+    await page.close();
+  },
+);
+
+// Beside the page a note is written where it will stand: in the margin, level with what was pointed
+// at, or for an answer, under its question; the page is hidden meanwhile and says so in both places.
+test(
+  "beside the page a note is written in the margin by its place, and an answer under its question",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const { session } = (await cli([file], lab.env)).json();
+    await api(session, "POST", "drafts", {
+      draft: { prompt: "Say which three steps", selector: "#p1", tag: "p", text: "#p1" },
+    });
+    await api(session, "POST", "prompts", {});
+    const { prompts } = (await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json();
+    await cli(
+      ["reply", file, String(prompts[0].uid), "--question", "--message", "Which?"],
+      lab.env,
+    );
+    const { page, artifact } = await openReview(session.url, { width: 1280, height: 800 });
+    await page.waitFor("document.querySelector('.mark-answer') !== null");
+    const seat = `JSON.stringify((() => {
+      const card = document.getElementById('card');
+      const item = card.closest('#marks > li');
+      return { inMargin: item !== null && item.classList.contains('composer'),
+        after: item?.previousElementSibling?.dataset.n ?? null,
+        top: item && Math.round(item.getBoundingClientRect().top),
+        cover: document.getElementById('coverText').textContent,
+        hidden: card.querySelector('.card-hidden').textContent.trim(),
+        answers: document.querySelectorAll('.mark-answer').length };
+    })())`;
+
+    // A new note on the rollback heading stands in the margin level with it.
+    const top = Number(
+      await artifact.eval("document.getElementById('rollback').getBoundingClientRect().top"),
+    );
+    await pointAt(page, artifact, "#rollback");
+    await page.waitFor("document.activeElement.id === 'cardText'");
+    const pageTop = Number(
+      await page.eval(
+        "(() => { const f = document.getElementById('artifact'); return f.getBoundingClientRect().top + f.clientTop; })()",
+      ),
+    );
+    const written = JSON.parse(await page.eval(seat));
+    assert.equal(written.inMargin, true, "the card is an item of the margin");
+    assert.ok(
+      Math.abs(written.top - (pageTop + top)) <= 2,
+      `the card stands level with what was pointed at: ${written.top} against ${pageTop + top}`,
+    );
+    assert.equal(
+      written.cover,
+      "Page hidden while you type. It comes back when you finish the note.",
+    );
+    assert.equal(
+      written.hidden,
+      "The page is hidden while you type, so it cannot read what you write.",
+    );
+    await page.type("Name the trigger");
+    await page.enter();
+    await page.waitFor(
+      "document.getElementById('card').hidden && document.querySelector('#marks > .composer') === null && document.querySelectorAll('.mark:not(.sent)').length === 1",
+    );
+    await pageBack(page, artifact);
+
+    // An answer is written under the question it answers, which gives up its Answer button meanwhile.
+    await clickOn(page, "document.querySelector('.mark-answer')");
+    await page.waitFor("document.activeElement.id === 'cardText'");
+    const answering = JSON.parse(await page.eval(seat));
+    assert.deepEqual(
+      { inMargin: answering.inMargin, after: answering.after, answers: answering.answers },
+      { inMargin: true, after: "1", answers: 0 },
+    );
+    await page.type("The first three");
+    await page.enter();
+    await page.waitFor(
+      "document.getElementById('card').hidden && document.querySelectorAll('.mark:not(.sent)').length === 2",
+    );
+    assert.equal(
+      await page.eval("document.activeElement === document.getElementById('cardText')"),
+      false,
+    );
+    await page.close();
+  },
+);
+
+// A change is read against the note that asked for it, and a note whose element went is set apart.
+test(
+  "stepping to a change shows the note that caused it, and a note whose element went stands last under its heading",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file, html } = copyOfFixture();
+    const { session } = (await cli([file], lab.env)).json();
+    const { page, artifact } = await openReview(session.url, { width: 1280, height: 800 });
+    // Made on the page, so the send records the page the changes are measured from.
+    await noteOn(page, artifact, "#p1", "Say how long it takes");
+    await noteOn(page, artifact, "#slo", "Drop the span");
+    await clickOn(page, "document.getElementById('send')");
+    await page.waitFor("document.querySelectorAll('.mark.sent').length === 2");
+    const { prompts } = (await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json();
+    for (const { uid } of prompts) await cli(["reply", file, String(uid), "--done"], lab.env);
+    writeFileSync(
+      file,
+      html
+        .replace("in three steps.", "in three steps, over two weeks.")
+        .replace('<span id="slo">400 ms</span>', "400 ms"),
+    );
+    await page.waitFor("document.body.dataset.revision === '1'");
+    await page.waitFor(
+      "[...document.querySelectorAll('#marks > li')].map((li) => li.dataset.n ?? li.textContent).join() === '1,No longer on the page,2'",
+    );
+    await clickOn(page, "document.getElementById('changeNext')");
+    await page.waitFor(
+      "document.querySelector('#marks > [data-n=\"1\"]').classList.contains('shown')",
+    );
+    await page.close();
+  },
+);
+
+// The footer says everything Approve waits on in one line, naming the notes, so a reviewer never
+// meets a second reason only after clearing the first; and Send says what it sends.
+test(
+  "the footer names every note Approve waits on, counts what Send sends, and leads to the question",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const { session } = (await cli([file], lab.env)).json();
+    const { page } = await openReview(session.url);
+    const draft = (selector, prompt, answers) =>
+      api(session, "POST", "drafts", {
+        draft: { prompt, selector, tag: "p", text: selector, ...(answers && { answers }) },
+      });
+    const footer = `JSON.stringify({
+      approve: document.getElementById('approve').disabled,
+      why: document.getElementById('approveReason').textContent,
+      send: document.getElementById('send').textContent.trim(),
+      unsent: document.getElementById('unsent').textContent,
+      answers: document.getElementById('answers').textContent,
+      question: document.getElementById('questionLink').hidden
+        ? null : document.getElementById('questionLink').textContent,
+    })`;
+    const reads = async () => JSON.parse(await page.eval(footer));
+
+    await draft("#p1", "Say which three steps");
+    await draft("#risks", "Name the owner");
+    await page.waitFor("document.querySelectorAll('.mark').length === 2");
+    assert.deepEqual(await reads(), {
+      approve: true,
+      why: "Approve opens once you send or remove notes 1 and 2.",
+      send: "Send 2 notes",
+      unsent: "2 notes not sent",
+      answers: "",
+      question: null,
+    });
+    await clickOn(page, "document.getElementById('send')");
+    const { prompts } = (await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json();
+    // A verdict while the agent is still changing the page would pass a page nobody has seen.
+    await page.waitFor("document.getElementById('presenceText').textContent === 'Agent working'");
+    assert.deepEqual(await reads(), {
+      approve: true,
+      why: "Approve opens once your agent finishes.",
+      send: "Send to agent",
+      unsent: "",
+      answers: "2 with your agent",
+      question: null,
+    });
+
+    await cli(
+      ["reply", file, String(prompts[0].uid), "--question", "--message", "Which?"],
+      lab.env,
+    );
+    await cli(["reply", file, String(prompts[1].uid), "--done"], lab.env);
+    await draft("#slo", "Give the target");
+    await page.waitFor(
+      "document.getElementById('approveReason').textContent === 'Approve opens once you answer note 1 and send or remove note 3.'",
+    );
+    assert.deepEqual(await reads(), {
+      approve: true,
+      why: "Approve opens once you answer note 1 and send or remove note 3.",
+      send: "Send 1 note",
+      unsent: "1 note not sent",
+      answers: "1 done, 1 question",
+      question: "1 question for you",
+    });
+    await clickOn(page, "document.getElementById('questionLink')");
+    await page.waitFor(
+      "document.activeElement === document.querySelector('.mark:nth-child(1) .mark-target')",
+    );
+
+    await draft("#p1", "The first three", prompts[0].uid);
+    await page.waitFor("document.getElementById('questionLink').hidden");
+    assert.deepEqual(await reads(), {
+      approve: true,
+      why: "Approve opens once you send or remove notes 3 and 4.",
+      send: "Send 1 note, 1 answer",
+      unsent: "1 note, 1 answer not sent",
+      answers: "1 done, 1 question",
+      question: null,
+    });
+    await page.close();
+  },
+);
+
 test(
   "two unsent notes survive the tab closing, and the review opened again sends them",
   { skip: !executable && "no browser found" },
@@ -5045,7 +5342,7 @@ test(
     );
     assert.equal(
       await reopened.eval("document.getElementById('send').textContent"),
-      "Send 2 notes to agent",
+      "Send 2 notes",
     );
     await reopened.eval("document.getElementById('send').click()");
     await reopened.waitFor("document.querySelectorAll('.mark.sent').length === 2");
@@ -5081,7 +5378,7 @@ test(
         offline,
         {
           presence: "Not connected",
-          send: "Send 1 note to agent",
+          send: "Send 1 note",
           disabled: true,
           cursor: "not-allowed",
         },
@@ -5131,7 +5428,7 @@ test(
       await page.waitFor("document.getElementById('presence').dataset.state === 'waiting'");
       assert.deepEqual(JSON.parse(await page.eval(SEND_PAINT)), {
         presence: "Agent away",
-        send: "Send 1 note to agent",
+        send: "Send 1 note",
         disabled: false,
         cursor: "pointer",
       });
@@ -5551,7 +5848,7 @@ test(
             why: document.getElementById('approveReason').textContent,
           })`),
         ),
-        { off: true, why: "Approve opens once the unsent note is sent or removed." },
+        { off: true, why: "Approve opens once you send or remove note 1." },
       );
       // A verdict over a note still unsent would contradict it, so the dialog does not offer one.
       await clickOn(page, "document.getElementById('end')");
@@ -5566,7 +5863,7 @@ test(
       // An unanswered question holds Approve shut too, and a later reply that settles it opens it.
       await cli(["reply", file, "1", "--question", "--message", "Which three?"], own.env);
       await page.waitFor(
-        "document.getElementById('approveReason').textContent === \"Approve opens once you answer your agent's question.\"",
+        "document.getElementById('approveReason').textContent === 'Approve opens once you answer note 1.'",
       );
       assert.equal(await page.eval("document.getElementById('approve').disabled"), true);
       await clickOn(page, "document.getElementById('end')");
@@ -5582,14 +5879,14 @@ test(
       // The agent rewrites one block, so one place is marked, and nothing the agent left alone is.
       writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>When to roll back</h3>"));
       await page.waitFor("document.body.dataset.revision === '1'");
-      await page.waitFor(`${changed} === "1 change since you sent, marked at the left edge."`);
+      await page.waitFor(`${changed} === "1 change"`);
 
-      assert.equal(await page.eval("document.getElementById('tally').textContent"), "1 answered");
+      assert.equal(await page.eval("document.getElementById('answers').textContent"), "1 done");
       // Next brings the change into view, however far down the page it is.
       const top = "Math.round(document.querySelector('h3').getBoundingClientRect().top)";
       const before = Number(await artifact.eval(top));
       await clickOn(page, "document.getElementById('changeNext')");
-      await page.waitFor(`${changed} === "Change 1 of 1, marked at the left edge."`);
+      await page.waitFor(`${changed} === "Change 1 of 1"`);
       await artifact.waitFor(
         `Math.abs(${top} - innerHeight / 2) < innerHeight / 3 && ${top} !== ${before}`,
       );
@@ -6164,7 +6461,7 @@ test(
       JSON.parse(await page.eval(SEND_PAINT)),
       {
         presence: "Agent working",
-        send: "Send 1 note to agent",
+        send: "Send 1 note",
         disabled: false,
         cursor: "pointer",
       },
@@ -6373,6 +6670,105 @@ const REPLIES = `JSON.stringify([...document.querySelectorAll('.mark.sent')].map
     painted: line.checkVisibility() && box.height > 0,
   };
 }))`;
+/** Each margin note as the reviewer sees it: its own words drawn or not, how many lines its reply takes, and the head's expanded state. */
+const FOLDS = `JSON.stringify([...document.querySelectorAll('.mark')].map((mark) => {
+  const reply = mark.querySelector('.mark-reply');
+  const lineHeight = reply ? parseFloat(getComputedStyle(reply).lineHeight) : 0;
+  return {
+    note: mark.querySelector('.mark-note').checkVisibility(),
+    replyLines: reply ? Math.round(reply.getBoundingClientRect().height / lineHeight) : 0,
+    expanded: mark.querySelector('.mark-target').getAttribute('aria-expanded'),
+  };
+}))`;
+
+test(
+  "a finished note folds to its head and one line of reply until it is shown, from the margin or its pin",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+    await noteOn(page, artifact, "#title", "Make the title shorter");
+    await noteOn(page, artifact, "#p1", "Say how long each step takes");
+    await noteOn(page, artifact, "#risks h2", "Name the riskiest step");
+    await page.eval("document.getElementById('send').click()");
+    await page.waitFor("document.querySelectorAll('.mark.sent').length === 3");
+    await cli(["poll", file, "--timeout-ms", "0"], lab.env);
+    const long = "Shortened it to four words, and moved the subtitle under it. ".repeat(4).trim();
+    for (const args of [
+      ["1", "--done", "--message", long],
+      ["2", "--declined", "--message", long],
+      ["3", "--question", "--message", "Which step is riskiest to you?"],
+    ])
+      assert.equal((await cli(["reply", file, ...args], lab.env)).code, 0);
+    await page.waitFor("document.querySelectorAll('.mark-reply').length === 3");
+
+    // Done and Declined fold; the question waiting on the reviewer stays whole.
+    const wide = { note: true, expanded: "true" };
+    let folds = JSON.parse(await page.eval(FOLDS));
+    assert.deepEqual(folds.slice(0, 2), [
+      { note: false, replyLines: 1, expanded: "false" },
+      { note: false, replyLines: 1, expanded: "false" },
+    ]);
+    assert.equal(folds[2].note, true);
+    assert.equal(folds[2].expanded, null);
+    assert.ok(folds[2].replyLines > 1, "the open question's reply wraps");
+
+    // Its head opens it whole, the reply wrapped; showing another folds it again.
+    await clickOn(page, "document.querySelectorAll('.mark-target')[0]");
+    await page.waitFor("document.querySelectorAll('.mark')[0].classList.contains('shown')");
+    folds = JSON.parse(await page.eval(FOLDS));
+    assert.deepEqual(folds[0], { ...wide, replyLines: folds[0].replyLines });
+    assert.ok(folds[0].replyLines > 1, `the reply wraps when shown: ${folds[0].replyLines} lines`);
+    assert.equal(folds[1].expanded, "false");
+
+    // Its pin on the page opens it too.
+    const frameBox = JSON.parse(await page.eval(FRAME_BOX));
+    await artifact.eval(
+      `document.querySelector("#p1").scrollIntoView({ block: "center", behavior: "instant" })`,
+    );
+    const moved = (await pinsOn(artifact))[1];
+    const point = {
+      x: frameBox.left + (moved.left + moved.right) / 2,
+      y: frameBox.top + (moved.top + moved.bottom) / 2,
+    };
+    await page.pointerInto(artifact, point);
+    await page.click(point.x, point.y);
+    await page.waitFor("document.querySelectorAll('.mark')[1].classList.contains('shown')");
+    folds = JSON.parse(await page.eval(FOLDS));
+    assert.deepEqual(folds[1], { ...wide, replyLines: folds[1].replyLines });
+    assert.deepEqual(folds[0], { note: false, replyLines: 1, expanded: "false" });
+  },
+);
+
+test(
+  "a note taller than the margin keeps its number in view while it scrolls",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const { page, artifact } = await openReview((await cli([file], lab.env)).json().session.url);
+    const long = "Say what each step costs, who owns it, and how it is undone. ".repeat(40).trim();
+    await noteOn(page, artifact, "#title", long);
+    const geometry = `JSON.stringify((() => {
+      const body = document.querySelector('.margin-body');
+      const note = document.querySelector('.mark');
+      body.scrollTop = note.offsetTop + note.offsetHeight / 2 - body.offsetTop;
+      const top = body.getBoundingClientRect().top;
+      return {
+        tall: note.offsetHeight > body.clientHeight,
+        noteAbove: note.getBoundingClientRect().top < top,
+        number: document.querySelector('.mark-number').getBoundingClientRect().top - top,
+      };
+    })())`;
+    const seen = JSON.parse(await page.eval(geometry));
+    assert.equal(seen.tall, true, "the note is taller than the margin");
+    assert.equal(seen.noteAbove, true, "the note's top has scrolled out of view");
+    assert.ok(
+      seen.number >= 0,
+      `its number stays inside the margin: ${seen.number}px from its top`,
+    );
+  },
+);
+
 /**
  * Counts the API requests this page makes from now on, as each is made. A resource timing entry
  * is no such count: it lands when its request completes, which can be after the page has already
@@ -7012,7 +7408,8 @@ test(
       return Object.fromEntries(seen.controls.map((c) => [c.selector, c.box]));
     };
 
-    await usable("on opening", ["#annotate", "#end", "#send"]);
+    // End review is in the bar's ⋯ at this width, the button Aa is wider.
+    await usable("on opening", ["#annotate", "#textSizeButton", "#send"]);
     await page.waitFor("document.body.dataset.annotate === '1'");
     const barHeight = "document.querySelector('.bar').offsetHeight";
     const resting = await page.eval(barHeight);
@@ -7028,10 +7425,10 @@ test(
               for (const b of r.getClientRects()) tops.add(Math.round(b.top)); }
             return tops.size; };
           return { file: name.textContent, shown: name.getBoundingClientRect().width >= name.scrollWidth && name.scrollWidth > 0,
-            end: lines(document.getElementById('end')), annotate: lines(document.getElementById('annotate').parentElement) };
+            more: lines(document.getElementById('textSizeButton')), annotate: lines(document.getElementById('annotate').parentElement) };
         })())`),
       ),
-      { file: "plan.html", shown: true, end: 1, annotate: 1 },
+      { file: "plan.html", shown: true, more: 1, annotate: 1 },
       "the bar at phone width",
     );
 
@@ -7437,13 +7834,22 @@ test(
           if (target.reachable) await clickOn(page, step);
           else await page.eval(`${step}.click()`);
           await page.waitFor(`document.documentElement.dataset.textSize === "${size}"`);
-          const steps = JSON.parse(await page.eval(reachability(sizes.map(stepOf))));
+          // On a phone End review is in the same popover, under the steps.
+          const inPanel = [...sizes.map(stepOf), ...(width < 600 ? ["#endMore"] : [])];
+          const steps = JSON.parse(await page.eval(reachability(inPanel)));
           // Aa again closes the steps: Escape is the browser's to act on, and a key the chrome leaves
           // to the browser can freeze headless Chromium on macOS (docs/ENGINEERING-NOTES.md).
           await clickOn(page, "document.getElementById('textSizeButton')");
           await page.waitFor(`!${panel}.matches(':popover-open')`);
           const bar = JSON.parse(
-            await page.eval(reachability(["#presence", "#textSizeButton", "#annotate", "#end"])),
+            await page.eval(
+              reachability([
+                "#presence",
+                "#textSizeButton",
+                "#annotate",
+                ...(width < 600 ? [] : ["#end"]),
+              ]),
+            ),
           );
           const { overlaps, file: name } = JSON.parse(await page.eval(BAR_PARTS));
           seen[`${size} at ${width}`] = {
@@ -8066,7 +8472,8 @@ test(
 
 /**
  * Where the open card stands against what it must leave in view, in the tab's coordinates: the frame
- * it must stay inside, and the line on the cover saying why the page is out.
+ * it must stay inside, or beside the page the margin it is written in, and the line on the cover
+ * saying why the page is out.
  */
 async function cardAgainst(page) {
   const { frame, card, line } = JSON.parse(
@@ -8077,8 +8484,11 @@ async function cardAgainst(page) {
         const { left, top, right, bottom } = document.getElementById(id).getBoundingClientRect();
         return { left, top, right, bottom };
       };
+      const m = document.getElementById("marginBody").getBoundingClientRect();
       return JSON.stringify({
-        frame: { left: r.left + f.clientLeft, top: r.top + f.clientTop, right: r.left + f.clientLeft + f.clientWidth, bottom: r.top + f.clientTop + f.clientHeight },
+        frame: document.getElementById("card").classList.contains("in-margin")
+          ? { left: m.left, top: m.top, right: m.right, bottom: m.bottom }
+          : { left: r.left + f.clientLeft, top: r.top + f.clientTop, right: r.left + f.clientLeft + f.clientWidth, bottom: r.top + f.clientTop + f.clientHeight },
         card: box("card"),
         line: box("coverText"),
       });
@@ -8104,7 +8514,7 @@ async function cardAgainst(page) {
 }
 
 test(
-  "the note card stands inside the frame at every width, off the line saying why the page is out",
+  "the note card stands inside the frame, or beside the page inside the margin, at every width, off the line saying why the page is out",
   { skip: !executable && "no browser found" },
   async () => {
     const seen = {};
@@ -8639,7 +9049,8 @@ test(
     });
     assert.deepEqual(
       await page.eval(
-        "[...document.querySelectorAll('.mark .mark-text')].map((e) => e.textContent)",
+        // In number order: the margin itself stands in the page's.
+        "[...document.querySelectorAll('.mark')].sort((a, b) => a.dataset.n - b.dataset.n).map((li) => li.querySelector('.mark-text').textContent)",
       ),
       [
         "Upgrade plan",
@@ -9274,9 +9685,10 @@ test(
     // The faces are what paints, read from the font the renderer used for each run of text, and
     // they came from this daemon: the review asks nothing of the network off loopback.
     const painted = (selector) => paintedFace(page, selector);
-    for (const selector of ["#send", "#status", ".mark-note", "#end"]) {
+    for (const selector of ["#send", "#status", "#end"]) {
       assert.equal(await painted(selector), "Archivo", `${selector} paints in Archivo`);
     }
+    assert.equal(await painted(".mark-note"), "Literata", "the reviewer's words paint in Literata");
     assert.equal(await painted("#fileName"), "IBM Plex Mono", "the file name paints in Plex Mono");
     assert.deepEqual(
       JSON.parse(
@@ -9335,7 +9747,8 @@ test(
     );
     const margin = JSON.parse(
       await page.eval(
-        "JSON.stringify([...document.querySelectorAll('.mark .mark-target')].map((e) => e.textContent))",
+        // In number order: the margin itself stands in the page's.
+        "JSON.stringify([...document.querySelectorAll('.mark')].sort((a, b) => a.dataset.n - b.dataset.n).map((li) => li.querySelector('.mark-target').textContent))",
       ),
     );
     assert.deepEqual(margin, [
