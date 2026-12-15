@@ -40,14 +40,15 @@ pointback poll plan.html --timeout-ms 300000
 It blocks until the user sends notes or `--timeout-ms` passes, so give the shell call a timeout longer than `--timeout-ms`.
 The default is 60000 and the maximum 600000; a longer value waits 600000.
 
-| `status`   | What to do                                                                     |
-| ---------- | ------------------------------------------------------------------------------ |
-| `feedback` | Apply `prompts`, reply to each, then poll again                                |
-| `waiting`  | Nothing was sent in time; poll again                                           |
-| `ended`    | The review is over; stop polling                                               |
-| `gone`     | The file was moved or deleted; stop, and open its new path if the user says so |
+| `status`   | What to do                                                                       |
+| ---------- | -------------------------------------------------------------------------------- |
+| `feedback` | Apply `prompts`, reply to each, then poll again                                  |
+| `waiting`  | Nothing was sent in time; poll again                                             |
+| `ended`    | The review is over; stop. `verdict: "approved"` means the user approved the page |
+| `gone`     | The file was moved or deleted; stop, and open its new path if the user says so   |
 
 A `feedback` batch with `session_ended: true` is the last one: apply it, reply to each note, and stop.
+Every answer but `gone` carries `next_step` naming the exact command to run next; run that, and the loop is the same every time.
 
 ## 3. Apply
 
@@ -81,4 +82,5 @@ Every `feedback` batch repeats this command in `reply_with`.
 ## 5. Finish
 
 Poll again after replying, and keep going until `poll` answers `ended` or `gone`.
+An `ended` answer with `verdict: "approved"` means the user approved the page as it stands: tell them it is done, and make no further edit unless they ask.
 When the user tells you in chat that they are done, run `pointback end plan.html`; it closes the review in their tab too.

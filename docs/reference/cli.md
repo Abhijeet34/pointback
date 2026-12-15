@@ -40,17 +40,20 @@ A port or a time that is not a whole number in its range is refused by name with
 
 `poll` returns one of four statuses.
 
-| `status`   | What it means                                                                             |
-| ---------- | ----------------------------------------------------------------------------------------- |
-| `feedback` | `prompts` carries the notes, `structure` the page outline, `reply_with` the reply command |
-| `waiting`  | The timeout passed with nothing sent; poll again                                          |
-| `ended`    | The review is over, and `ended_by` names who ended it                                     |
-| `gone`     | The file was moved or deleted; `file` names where it was, and the exit is 1               |
+| `status`   | What it means                                                                                |
+| ---------- | -------------------------------------------------------------------------------------------- |
+| `feedback` | `prompts` carries the notes, `structure` the page outline, `reply_with` the reply command    |
+| `waiting`  | The timeout passed with nothing sent; poll again                                             |
+| `ended`    | The review is over; `ended_by` names who ended it, and `verdict: "approved"` a page approved |
+| `gone`     | The file was moved or deleted; `file` names where it was, and the exit is 1                  |
 
 `end` and `reply` on a moved or deleted file print the same `gone` answer and exit 1, and the open tab says the file is gone.
 Notes already sent before the file went are still delivered first.
 
 A final batch arrives as `feedback` with `session_ended: true`, so the last notes are never lost to the end of the session.
+
+Every answer but `gone` carries `next_step`, which names the exact command to run next, so an agent that follows it runs the same loop as one that read the skill.
+Only the reviewer approves, from the End review dialog, and only with no note left unsent; an approved review answers `ended` with `verdict: "approved"`, and its `next_step` says the page is done.
 
 Delivery is at-least-once.
 A batch stays on the queue until the poll that took it succeeds, and `pointback poll` acknowledges each batch on the next poll, so a poll whose response never arrived (a dropped connection, a killed poller) redelivers the identical batch rather than dropping it.
