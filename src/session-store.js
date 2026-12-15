@@ -78,6 +78,9 @@ const answeredWhole = ({ unacked, chat }) =>
 
 const writesOf = (session) => (Number.isSafeInteger(session?.writes) ? session.writes : 0);
 
+/** Which blocks of a page are compared (`BLOCKS` in src/browser/sdk.js): goes up when that choice changes. */
+const BLOCK_RULE = 2;
+
 export class SessionStore {
   #stateDir;
   #dir;
@@ -133,6 +136,13 @@ export class SessionStore {
     // A session stored before roots existed resolved its assets in the file's own folder.
     if (typeof session.root !== "string") {
       session.root = dirname(session.file);
+      upgraded = true;
+    }
+    // Blocks chosen by an older rule would mark lines nobody edited, so the round starts unmarked.
+    if (session.blockRule !== BLOCK_RULE) {
+      delete session.baseline;
+      delete session.draftBlocks;
+      session.blockRule = BLOCK_RULE;
       upgraded = true;
     }
     // What a round's changes are measured from only marks the page, so a malformed one is dropped.
@@ -241,6 +251,7 @@ export class SessionStore {
         // The file as `revision` last numbered it, stored so that a daemon started after a save
         // made while none ran still numbers it (`catchUp`).
         numbered: signature(canonical),
+        blockRule: BLOCK_RULE,
         pending: [],
         drafts: [],
         chat: [],
@@ -359,12 +370,20 @@ export class SessionStore {
     const digest = createHash("sha256").update(source).digest("hex");
     const cached = this.#pages.get(session);
     if (cached?.digest === digest) return cached;
-    const text = source.toString("utf8");
     const markdown = artifactKind(session.file) === "markdown";
-    const { html, loads } = preparePage(
-      markdown ? renderMarkdown(text, session.file) : text,
-      SDK_PATH,
-    );
+    const text = markdown
+      ? renderMarkdown(source.toString("utf8"), session.file)
+      : decodeHtml(source);
+    let html, loads;
+    try {
+      ({ html, loads } = preparePage(text, SDK_PATH));
+    } catch (error) {
+      if (error.code !== "NO_BODY") throw error;
+      throw new HttpError(
+        415,
+        `${session.file} is a <frameset>, which cannot be reviewed; open one of the pages it frames`,
+      );
+    }
     const page = { digest, body: Buffer.from(html), loads };
     this.#pages.set(session, page);
     return page;
@@ -428,10 +447,12 @@ export class SessionStore {
     return { state: "waiting" };
   }
 
-  queue(key, prompts, structure) {
+  /** Puts notes on the agent's queue; `settle` is the one write that records them, when there is more to record. */
+  queue(key, prompts, structure, settle) {
     const session = this.get(key);
     const accepted = this.#accept(session, prompts, structure);
-    this.#persist(session);
+    if (settle) settle(accepted);
+    else this.#persist(session);
     this.#events.emit(key, { type: "feedback" });
     return { status: "queued", pending_prompts: session.pending.length, accepted };
   }
@@ -485,10 +506,12 @@ export class SessionStore {
   send(key) {
     const session = this.get(key);
     if (!session.drafts?.length) throw new HttpError(400, "no notes to send");
-    const result = this.queue(key, session.drafts, session.draftStructure);
-    this.#roundSent(session);
-    this.#draftsChanged(session, [], session.chat.slice(-result.accepted));
-    return result;
+    // One write takes the notes off the unsent list and onto the queue: a daemon killed between two
+    // would come back with them on both, and the next Send would give the agent each one twice.
+    return this.queue(key, session.drafts, session.draftStructure, (accepted) => {
+      this.#roundSent(session);
+      this.#draftsChanged(session, [], session.chat.slice(-accepted));
+    });
   }
 
   #draftsChanged(session, drafts, sent) {
@@ -863,6 +886,27 @@ export class SessionStore {
 
 const notRegular = (file) =>
   new HttpError(415, `${basename(file)} cannot be reviewed: it is not a regular file`);
+
+/**
+ * An HTML file as text: in the encoding its byte order mark or its <meta> names, as a browser opening
+ * it would, since the review serves it as UTF-8 and the page's own word on it no longer counts.
+ */
+function decodeHtml(source) {
+  const named = /<meta\b[^>]*?\bcharset\s*=\s*["']?\s*([\w:.-]+)/i.exec(
+    source.subarray(0, 1024).toString("latin1"),
+  )?.[1];
+  // A mark outranks the <meta>; and a <meta> readable as ASCII is not in UTF-16, whatever it says.
+  let label = named && !/^utf-?16/i.test(named) ? named : "utf-8";
+  if (source[0] === 0xef && source[1] === 0xbb && source[2] === 0xbf) label = "utf-8";
+  else if (source[0] === 0xff && source[1] === 0xfe) label = "utf-16le";
+  else if (source[0] === 0xfe && source[1] === 0xff) label = "utf-16be";
+  try {
+    return new TextDecoder(label).decode(source);
+  } catch {
+    // Not an encoding anyone has: read as the one nearly every page is in.
+    return source.toString("utf8");
+  }
+}
 
 /**
  * A page's bytes, refused unless the file is a regular one: a named pipe nobody writes holds a read,

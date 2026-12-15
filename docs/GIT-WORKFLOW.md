@@ -113,23 +113,26 @@ The matrix below is still Linux-only on `pull_request`, because `AGENTS.md` says
 
 The private-repository counterfactual, at the rates measured on 2026-09-03 and recorded in the `lavish-release-devops-r2` design (Linux $0.006, Windows $0.010, macOS $0.062 per minute, every job rounded up to a whole minute):
 
-| Event                         | Jobs                                                                                         | Billed Linux minutes                       | If private                        |
-| ----------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------- |
-| Push to a pull request        | `check`, `secrets / secret scan`, `dependency review`, `checks`                              | 4 + 1 + 1 + 1 = 7                          | $0.042                            |
-| Merge to `main`               | `check`, `secrets / secret scan`, `checks`, `release-pr`, `release-pr-checks`, `release-tag` | 4 + 1 + 1 + 1 + 1 + 1 = 9, plus the matrix | $0.054 + $0.394 = $0.448          |
-| The matrix (`cross-platform`) | macOS 5, Windows 6, Linux 4                                                                  | n/a                                        | $0.310 + $0.060 + $0.024 = $0.394 |
-| Weekly `cross-platform`       | the matrix, plus `engines`: WebKit on macOS 2, Firefox on Linux 2                            | n/a                                        | $0.394 + $0.124 + $0.012 = $0.530 |
-| Release (on top of the merge) | `artifacts`, `publish`                                                                       | n/a                                        | $0.006 + $0.006 = $0.012          |
+| Event                         | Jobs                                                                                | Billed Linux minutes                   | If private                        |
+| ----------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------- | --------------------------------- |
+| Push to a pull request        | `check`, `secrets / secret scan`, `dependency review`, `checks`                     | 4 + 1 + 1 + 1 = 7                      | $0.042                            |
+| Merge to `main`               | `secrets / secret scan`, `checks`, `release-pr`, `release-pr-checks`, `release-tag` | 1 + 1 + 1 + 1 + 1 = 5, plus the matrix | $0.030 + $0.394 = $0.424          |
+| The matrix (`cross-platform`) | macOS 5, Windows 6, Linux 4                                                         | n/a                                    | $0.310 + $0.060 + $0.024 = $0.394 |
+| Weekly `cross-platform`       | the matrix, plus `engines`: WebKit on macOS 2, Firefox on Linux 2                   | n/a                                    | $0.394 + $0.124 + $0.012 = $0.530 |
+| Release (on top of the merge) | `artifacts`, `publish`                                                              | n/a                                    | $0.006 + $0.006 = $0.012          |
 
 The per-job minutes are measured: each job's mean `started_at` to `completed_at` over its last ten successful runs, read on 2026-10-12 and rounded up to a whole minute as GitHub bills it.
 The `engines` legs and the release jobs had fewer runs to read: the two release pull requests that ran `engines`, and the three releases that published (0.1.4 to 0.1.6).
 `check` is the one job that runs long, 175 to 239 s, because it runs the whole gate with the browser suite; every other Linux job outside the matrix takes at most 15 s and bills one minute.
 
+`check` does not run again on the merge.
+The ruleset admits only a squash of a branch built on the current `main`, so the merged tree is the one `check` passed on the pull request (the same tree id on pull requests 161, 162, 169, 172 and 173), and the matrix runs the same suite on it anyway.
+
 The merge row is where the tag gate is paid for.
 macOS and Windows are back on every merge, because the only way to gate the tag without a second opinion about whether a push is a release is to run the matrix on all of them; `release.yml` carries that reasoning above the job.
-Against the reference implementation's measured figures in section 5.1 of that design, $0.018 per pull request push and $0.100 per merge on a three-OS matrix: the pull request here costs about 2.3x as much because it runs three gates the reference splits across four separate workflows and its `check` runs a browser suite, and the merge costs about 4.5x as much because it now runs the matrix the reference splits across its own release workflow.
+Against the reference implementation's measured figures in section 5.1 of that design, $0.018 per pull request push and $0.100 per merge on a three-OS matrix: the pull request here costs about 2.3x as much because it runs three gates the reference splits across four separate workflows and its `check` runs a browser suite, and the merge costs about 4.2x as much because it now runs the matrix the reference splits across its own release workflow.
 The macOS leg is most of the difference, there and here.
-It sat at exactly 60 seconds there and was 62 percent of that repository's merge cost on its own; here it is 69 percent ($0.310 of $0.448).
+It sat at exactly 60 seconds there and was 62 percent of that repository's merge cost on its own; here it is 73 percent ($0.310 of $0.424).
 None of it is billed while this repository is public.
 
 ## Versioning

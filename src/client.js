@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { openSync, readFileSync } from "node:fs";
+import { openSync, readFileSync, writeSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,6 +133,9 @@ export async function ensureServer(stateDir, environment = process.env, wallMs =
       // own and leaves it on the reviewer's desktop for as long as the daemon lives.
       windowsHide: true,
     });
+    // A machine out of processes or descriptors says so here and nowhere else; unheard, it ended the
+    // CLI with a stack trace. In the log, it is what `startFailure` quotes.
+    started.on("error", (error) => writeSync(log, `${error.message}\n`));
     started.unref();
     return started;
   };

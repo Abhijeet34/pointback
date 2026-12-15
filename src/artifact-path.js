@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 export const KEY_PATTERN = /^[0-9a-f]{16}$/;
@@ -18,7 +18,8 @@ export function canonicalFile(file) {
 /**
  * The canonical spelling of a path whose file may be gone: the deepest ancestor that still exists,
  * resolved, with the rest appended. A moved or deleted file then still finds its session, which is
- * keyed by the spelling it had while it existed, instead of failing in `realpath`.
+ * keyed by the spelling it had while it existed, instead of failing in `realpath`. A link left behind
+ * by its file is followed to where that file was.
  */
 export function canonicalPath(file) {
   const absolute = resolve(file);
@@ -27,7 +28,16 @@ export function canonicalPath(file) {
   } catch (error) {
     const parent = dirname(absolute);
     if ((error?.code !== "ENOENT" && error?.code !== "ENOTDIR") || parent === absolute) throw error;
-    return join(canonicalPath(parent), basename(absolute));
+    // Resolved first: a link names its target from the folder it is really in.
+    const folder = canonicalPath(parent);
+    let target;
+    try {
+      target = readlinkSync(absolute);
+    } catch {
+      // No link either, so the name itself is what is gone.
+      return join(folder, basename(absolute));
+    }
+    return canonicalPath(resolve(folder, target));
   }
 }
 

@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { execFileSync } from "node:child_process";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { env, stateDirName } from "./identity.js";
 
 const DIR_MODE = 0o700;
@@ -147,7 +147,16 @@ export function readJson(file, fallback = null) {
   }
 }
 
-const CURSOR_FILE = "poll-cursor.json";
+/** One map for every file, written until 0.1.8 and only read since. */
+const SHARED_CURSORS = "poll-cursor.json";
+
+/**
+ * Each reviewed file has a cursor file of its own: in one shared map, two agents polling two files at
+ * once each wrote back the map they had read, and one lost the other's entry. It sits in the state
+ * directory itself, since a directory under it would cost Windows an ACL check on every batch.
+ */
+const cursorFile = (dir, file) =>
+  join(dir, `poll-cursor-${createHash("sha256").update(file).digest("hex").slice(0, 32)}.json`);
 
 /**
  * The highest note uid this client has received for a file, and the epoch of the session it came
@@ -158,17 +167,13 @@ const CURSOR_FILE = "poll-cursor.json";
  * `outline` is the digest of the page outline last delivered, so an unchanged one is not repeated.
  */
 export function readPollCursor(dir, file) {
-  const value = readJson(join(dir, CURSOR_FILE), {})?.[file];
+  const value = readJson(cursorFile(dir, file)) ?? readJson(join(dir, SHARED_CURSORS))?.[file];
   if (typeof value?.uid !== "number" || typeof value.epoch !== "string") return undefined;
   const outline = typeof value.outline === "string" ? value.outline : undefined;
   return { uid: value.uid, epoch: value.epoch, outline };
 }
 
 export function writePollCursor(dir, file, cursor) {
-  const path = join(dir, CURSOR_FILE);
-  const all = readJson(path, {});
-  const next = { ...(all && typeof all === "object" ? all : {}) };
-  // A computed key sets an own property (never the prototype), and `file` is always an absolute path.
-  next[file] = { uid: cursor.uid, epoch: cursor.epoch, outline: cursor.outline };
-  writeJsonAtomic(path, next);
+  const { uid, epoch, outline } = cursor;
+  writeJsonAtomic(cursorFile(dir, file), { file, uid, epoch, outline });
 }

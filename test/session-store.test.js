@@ -824,6 +824,11 @@ test("a send records the page's blocks as the next round's baseline, which every
   const path = sessionFile(dir, key);
   writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), baseline: "x" }));
   assert.deepEqual(new SessionStore(dir).status(key).baseline, []);
+  // One recorded by an older choice of blocks would mark lines nobody edited.
+  const { blockRule, ...older } = JSON.parse(readFileSync(path, "utf8"));
+  assert.ok(blockRule);
+  writeFileSync(path, JSON.stringify({ ...older, baseline: [1, 3] }));
+  assert.deepEqual(new SessionStore(dir).status(key).baseline, []);
 });
 
 test("a batch whose delivery is lost is redelivered by uid until the agent acknowledges it", async () => {
@@ -1197,4 +1202,21 @@ test("a reply lands on its note, survives a restart, reaches every tab, and is v
     () => store.addDraft(key, { ...prompt(), answers: 1.5 }),
     (e) => e.status === 400 && /a note's uid/.test(e.message),
   );
+});
+
+// The notes were written to the queue first and taken off the unsent list in a later write, so a daemon
+// killed between the two came back with them on both, and the next Send gave the agent each one twice.
+test("Send moves the notes from unsent to queued in one write, so a daemon killed after any write holds each once", () => {
+  const { dir, artifact } = lab();
+  const store = new SessionStore(dir);
+  const { key } = store.open(artifact);
+  store.addDraft(key, prompt("once"));
+  const onDisk = [];
+  store.on(key, () => {
+    const { drafts, pending } = JSON.parse(readFileSync(sessionFile(dir, key), "utf8"));
+    onDisk.push({ unsent: drafts.length, queued: pending.length });
+  });
+  store.send(key);
+  assert.ok(onDisk.length > 0, "the send was heard");
+  for (const held of onDisk) assert.deepEqual(held, { unsent: 0, queued: 1 });
 });

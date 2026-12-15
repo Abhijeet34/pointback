@@ -388,7 +388,7 @@ test(
     try {
       const listening = other.browser.listeners.length;
       const before = await tabs();
-      const message = await browser.page(url).then(
+      const message = await browser.page(url, undefined, 1000).then(
         () => assert.fail("a load nothing answered finished"),
         (error) => error.message,
       );
@@ -1445,6 +1445,11 @@ const heard = (message) => {
   const [marker, type, key] = message.params.args.map((arg) => arg.value);
   if (marker === "focus-calls key") keyReports.push(`${type} ${key}`);
 };
+/**
+ * What the page heard since `quiet`, but for the release of the Enter that finished the note: the page
+ * can be back before that key is let go, and the release tells it nothing the reviewer typed.
+ */
+const heardSince = (quiet) => keyReports.slice(quiet).filter((key) => key !== "keyup Enter");
 function hearKeys(page) {
   keyReports = [];
   // Armed again in each test that hears, since the release after a test takes every listener it added.
@@ -1596,9 +1601,10 @@ test(
       await page.eval("delete document.body.dataset.revision");
       await page.enter();
       await page.waitFor(`document.body.dataset.revision !== undefined && ${SHOWN}`);
+      const keys = heardSince(quiet);
       assert.deepEqual(
-        { address, text, keys: keyReports.length - quiet },
-        { address: "about:blank", text: "def", keys: 0 },
+        { address, text, keys },
+        { address: "about:blank", text: "def", keys: [] },
         `with the focus on ${move}`,
       );
       await page.close();
@@ -1618,7 +1624,7 @@ test(
     await page.type("Shorter title");
     rmSync(file);
     await page.waitFor(
-      `document.getElementById("noticeText").textContent === "The file was moved or deleted, so this review cannot go on."`,
+      `document.getElementById("noticeText").textContent === "The file was moved or deleted. This review picks up again if it comes back."`,
     );
     await page.enter();
     await page.waitFor(
@@ -1918,9 +1924,9 @@ test(
     const text = await page.eval(`${edit}.value`);
     await page.enter();
     await page.waitFor(`${edit} === null && ${SHOWN}`);
-    const keys = keyReports.length - quiet;
+    const keys = heardSince(quiet);
     await page.close();
-    assert.deepEqual({ text, keys }, { text: "abc", keys: 0 });
+    assert.deepEqual({ text, keys }, { text: "abc", keys: [] });
   },
 );
 
@@ -2251,7 +2257,10 @@ test(
     await page.waitFor("document.getElementById('notice').checkVisibility()");
     await page.eval(SETTLED);
     const gone = JSON.parse(await page.eval(painted));
-    assert.equal(gone.notice, "The file was moved or deleted, so this review cannot go on.");
+    assert.equal(
+      gone.notice,
+      "The file was moved or deleted. This review picks up again if it comes back.",
+    );
     // Said once, in the notice, and Send keeps its short label; no third line repeats it.
     assert.equal(gone.status, null);
     assert.equal(gone.send, "File is gone");
@@ -2368,7 +2377,9 @@ test(
       );
       renameSync(file, away);
       assert.equal((await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json().status, "gone");
-      await page.waitFor(noticeSays("The file was moved or deleted, so this review cannot go on."));
+      await page.waitFor(
+        noticeSays("The file was moved or deleted. This review picks up again if it comes back."),
+      );
       return shown;
     };
     // The file's return is a change of its own, so the revision moves on from the one shown.
@@ -2501,7 +2512,9 @@ test(
     const away = `${file}.away`;
     renameSync(file, away);
     assert.equal((await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json().status, "gone");
-    await page.waitFor(noticeSays("The file was moved or deleted, so this review cannot go on."));
+    await page.waitFor(
+      noticeSays("The file was moved or deleted. This review picks up again if it comes back."),
+    );
     assert.deepEqual(JSON.parse(await page.eval(CARD_SEEN)), {
       words: "Say who owns the rollback",
       reason:
@@ -2561,7 +2574,9 @@ test(
     });
     renameSync(file, `${file}.away`);
     assert.equal((await cli(["poll", file, "--timeout-ms", "0"], lab.env)).json().status, "gone");
-    await page.waitFor(noticeSays("The file was moved or deleted, so this review cannot go on."));
+    await page.waitFor(
+      noticeSays("The file was moved or deleted. This review picks up again if it comes back."),
+    );
     // The reason line is drawn in the notice's turn; two frames later the card has been laid out
     // with it and anything that answers its new size has run.
     await page.eval(
@@ -4078,10 +4093,14 @@ test(
         await older.eval("document.getElementById('status').textContent"),
         "The file changed since this page loaded. Take over here to point at it as it is now.",
       );
+      // Nor may a verdict be given from it, on a page its reviewer has not seen.
+      const shut = "document.getElementById('approve').disabled";
+      assert.equal(await older.eval(shut), true);
       // Take over is the way back: the page catches up, and Annotate returns with it.
       await clickOn(older, "document.getElementById('takeOver')");
       await older.waitFor("document.body.dataset.revision === '1'");
       await older.waitFor("document.body.dataset.annotate === '1'");
+      await older.waitFor(`!${shut}`);
     } finally {
       await older.close();
       await newer?.close();
@@ -4200,6 +4219,9 @@ test(
     let asked = 0;
     const evaluate = page.eval.bind(page);
     page.eval = (...args) => ((asked += 1), evaluate(...args));
+    // The wait is the same at any length, so it fails after 500 ms here rather than its usual 10 s.
+    const waitFor = page.waitFor.bind(page);
+    page.waitFor = (expression) => waitFor(expression, { timeoutMs: 500 });
     try {
       await assert.rejects(reviewIn(page), /dataset\.ready === '1'/);
       const settled = asked;
@@ -5274,6 +5296,24 @@ test(
       { open: true, typed: "", reason: null },
       "a fresh card carries no reason left over from the note it was not asked about",
     );
+
+    // Send makes the room the refusal asks for: the fifty go, and the words in the card stay to be added.
+    await page.type("The one too many");
+    const send = "document.getElementById('send')";
+    await page.eval(`${send}.click(); ${send}.click(); 0`);
+    const sentCount = "document.querySelectorAll('.mark.sent').length";
+    await page.waitFor(`${sentCount} === ${limits.promptsPerRequest}`);
+    await page.waitFor("!document.getElementById('cardReason').textContent.includes('waiting')");
+    assert.equal(await page.eval("document.getElementById('cardText').value"), "The one too many");
+    assert.doesNotMatch(
+      await page.eval("document.getElementById('status').textContent"),
+      /Could not/,
+      "a second press of Send sends nothing twice",
+    );
+    await clickOn(page, "document.getElementById('cardAdd')");
+    await page.waitFor(
+      `document.querySelectorAll('.mark').length === ${limits.promptsPerRequest + 1}`,
+    );
     await page.close();
   },
 );
@@ -5529,6 +5569,13 @@ test(
         "document.getElementById('approveReason').textContent === \"Approve opens once you answer your agent's question.\"",
       );
       assert.equal(await page.eval("document.getElementById('approve').disabled"), true);
+      await clickOn(page, "document.getElementById('end')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      assert.equal(
+        await page.eval("document.getElementById('endText').textContent"),
+        "Your agent is still waiting for an answer. Ending now stops the review without a verdict.",
+      );
+      await clickOn(page, "document.querySelector('#endDialog [value=cancel]')");
       await cli(["reply", file, "1", "--done"], own.env);
       await page.waitFor("!document.getElementById('approve').disabled");
 
@@ -5577,6 +5624,233 @@ test(
         { status: "ended", verdict: "approved", by: "user" },
       );
       assert.match(polled.next_step, /^The reviewer approved this page, so it is done\./);
+    } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+// The comparison asked only whether a block's words were anywhere on the page before, so a cell gone from
+// "No" to "Yes" beside another "Yes" was left unmarked, as was a list item's own line above a nested list
+// and words held straight in a <div>.
+test(
+  "a round marks a block whose new words stood elsewhere on the page, a list item's own line and a bare div, and starts again at the next Send",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page, artifact;
+    try {
+      const { file } = copyOfFixture();
+      const body = (cell, item, line) =>
+        `<!doctype html><title>t</title><h1 id="t">Plan</h1><table><tr><td>Yes</td><td>${cell}</td><td>No</td></tr></table><ul><li>${item}<ul><li>Inner</li></ul></li></ul><div>${line}</div><p>Twice</p><p>Keep</p><p>Cut</p><p>Twice</p><p>Last</p>`;
+      writeFileSync(file, body("No", "Ship Friday", "Owner: Sam"));
+      const url = (await cli([file], own.env)).json().session.url;
+      ({ page, artifact } = await openReview(url));
+      await page.waitFor("document.body.dataset.revision === '0'");
+      await noteOn(page, artifact, "#t", "Fix the table");
+      await clickOn(page, "document.getElementById('send')");
+      await page.waitFor("document.querySelectorAll('.mark.sent').length === 1");
+      const changed = "document.getElementById('changed').textContent";
+      const counts = (n) => page.waitFor(`${changed}.startsWith('${n} change')`);
+      writeFileSync(file, body("Yes", "Ship Friday", "Owner: Sam"));
+      await counts(1);
+      writeFileSync(file, body("Yes", "Ship Monday", "Owner: Sam"));
+      await counts(2);
+      writeFileSync(file, body("Yes", "Ship Monday", "Owner: Priya"));
+      await counts(3);
+      // A block taken out leaves nothing to stand beside, so its place is marked, at the foot of the page too.
+      const whole = body("Yes", "Ship Monday", "Owner: Priya");
+      for (const cut of ["<p>Cut</p>", "<p>Last</p>", "<p>Twice</p>"]) {
+        writeFileSync(file, whole.replace(cut, ""));
+        await counts(4);
+        writeFileSync(file, whole);
+        await counts(3);
+      }
+      // One taken out beside a changed block is told apart from that change.
+      writeFileSync(file, whole.replace("<p>Keep</p>", ""));
+      await counts(4);
+      writeFileSync(file, whole);
+      await counts(3);
+      // Nothing has changed since a Send just made, and the page is not loaded again to say so.
+      await follow(page, artifact);
+      await noteOn(page, artifact, "#t", "Now the title");
+      await counts(3);
+      await page.waitFor("!document.getElementById('changeNext').disabled");
+      await clickOn(page, "document.getElementById('send')");
+      await page.waitFor(
+        `document.querySelectorAll('.mark.sent').length === 2 && ${changed} === ''`,
+      );
+    } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
+  "Next brings a block's own changed words into view, however much else the block holds, and a figure whose words are drawn",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page, artifact;
+    try {
+      const { file } = copyOfFixture();
+      const filler = Array.from({ length: 120 }, (_, n) => `<p>Line ${n}</p>`).join("");
+      const body = (owner, total) =>
+        `<!doctype html><title>t</title><h1 id="t">Plan</h1><div><span id="own">${owner}</span>${filler}</div><figure id="chart"><svg width="80" height="40"><title>Sales</title><text y="20">${total}</text></svg><figcaption>By month</figcaption></figure>`;
+      writeFileSync(file, body("Owner: Sam", "42"));
+      const url = (await cli([file], own.env)).json().session.url;
+      ({ page, artifact } = await openReview(url));
+      await noteOn(page, artifact, "#t", "Check both");
+      await clickOn(page, "document.getElementById('send')");
+      await page.waitFor("document.querySelectorAll('.mark.sent').length === 1");
+      writeFileSync(file, body("Owner: Priya", "43"));
+      await page.waitFor("document.getElementById('changed').textContent.startsWith('2 change')");
+      await follow(page, artifact);
+      const inView = (id) =>
+        `(() => { const { top, bottom } = document.getElementById('${id}').getBoundingClientRect(); return top >= 0 && bottom <= innerHeight; })()`;
+      // Forward to the first, on to the one at the foot, and round to the first again.
+      for (const [n, id] of [
+        [1, "own"],
+        [2, "chart"],
+        [1, "own"],
+      ]) {
+        await clickOn(page, "document.getElementById('changeNext')");
+        await page.waitFor(
+          `document.getElementById('changed').textContent.startsWith('Change ${n} of 2')`,
+        );
+        await artifact.waitFor(inView(id));
+      }
+    } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
+  "a note still being written holds Approve shut, and Send and end takes it along",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page, artifact;
+    try {
+      const { file } = copyOfFixture();
+      const url = (await cli([file], own.env)).json().session.url;
+      ({ page, artifact } = await openReview(url));
+      await noteOn(page, artifact, "#p1", "The first");
+      await pointAt(page, artifact, "#title");
+      await page.type("The one still in the card");
+      assert.equal(await page.eval("document.getElementById('approve').disabled"), true);
+      assert.equal(await page.eval("document.getElementById('changeNext').disabled"), true);
+      // What the eye reads above the field, and in the agent's tooltip, a screen reader is given too.
+      const { nodes } = await page.send("Accessibility.getFullAXTree");
+      const card = nodes.find(({ name }) => name?.value === "Leave a note");
+      assert.equal(
+        card.description?.value,
+        await page.eval("document.getElementById('cardTarget').textContent"),
+      );
+      const why = await page.eval("document.getElementById('presence').title");
+      assert.ok(why !== "" && nodes.some((node) => !node.ignored && node.name?.value === why), why);
+      await clickOn(page, "document.getElementById('end')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      assert.equal(
+        await page.eval("document.getElementById('endTitle').textContent"),
+        "Send 2 notes and end?",
+      );
+      await clickOn(page, "document.getElementById('endGo')");
+      await page.waitFor(noticeSays("You ended this review."));
+      const polled = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
+      assert.deepEqual(
+        polled.prompts.map(({ prompt }) => prompt),
+        ["The first", "The one still in the card"],
+      );
+    } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
+  "a server that takes a note and never answers leaves the words in the card with the reason, and Add works once it answers",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page, artifact;
+    try {
+      const { file } = copyOfFixture();
+      const url = (await cli([file], own.env)).json().session.url;
+      ({ page, artifact } = await openReview(url));
+      await pointAt(page, artifact, "#p1");
+      await page.type("Kept through the silence");
+      // An answer with no words of its own, as a proxy gives, is put in some.
+      await page.eval(
+        "window.asked = fetch; window.fetch = (url, init) => String(url).endsWith('/drafts') ? Promise.resolve(new Response('', { status: 502 })) : asked(url, init); 0",
+      );
+      await page.enter();
+      await page.waitFor(
+        "document.getElementById('cardReason').textContent.includes('the review server answered 502')",
+      );
+      await page.eval("window.fetch = asked; 0");
+      // The 10 s the chrome allows is the same wait at 300 ms.
+      await page.eval(
+        "window.whole = AbortSignal.timeout; AbortSignal.timeout = () => whole.call(AbortSignal, 300); 0",
+      );
+      await page.send("Fetch.enable", { patterns: [{ urlPattern: "*/drafts" }] });
+      await page.enter();
+      await page.waitFor(
+        "document.getElementById('cardReason').textContent.includes('the review server did not answer')",
+      );
+      assert.equal(
+        await page.eval("document.getElementById('cardText').value"),
+        "Kept through the silence",
+      );
+      await page.send("Fetch.disable");
+      await page.eval("AbortSignal.timeout = whole; 0");
+      await clickOn(page, "document.getElementById('cardAdd')");
+      await page.waitFor(
+        "document.getElementById('card').hidden && document.querySelectorAll('.mark').length >= 1",
+      );
+    } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
+  "a note that arrives behind the Approve dialog is kept, and the page is not approved over it",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page;
+    try {
+      const { file } = copyOfFixture();
+      const { url } = (await cli([file], own.env)).json().session;
+      ({ page } = await openReview(url));
+      await clickOn(page, "document.getElementById('approve')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      // As another tab on the review adds one, while this dialog is already up.
+      const { port, token } = own.serverInfo();
+      const added = await fetch(
+        `http://127.0.0.1:${port}/api/${new URL(url).pathname.split("/").pop()}/drafts`,
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ draft: { prompt: "Wait", selector: "#p1", tag: "p", text: "" } }),
+        },
+      );
+      assert.equal(added.status, 200, await added.text());
+      await page.waitFor("document.querySelectorAll('.mark').length === 1");
+      await clickOn(page, "document.getElementById('endApprove')");
+      await page.waitFor(
+        "/^Could not approve the review: .*send or discard the unsent notes before approving/.test(document.getElementById('status').textContent)",
+      );
+      assert.equal(await page.eval("document.querySelectorAll('.mark').length"), 1);
+      const polled = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
+      assert.equal(polled.status, "waiting");
     } finally {
       await page?.close();
       await own.stop();
@@ -7198,6 +7472,57 @@ test(
   },
 );
 
+test(
+  "at every text size Send and Approve stay whole inside the margin, beside a desktop page and under a phone's",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const session = (await cli([file], lab.env)).json().session;
+    const seen = {};
+    // The margin is a column at 1440, and a band under the page on the phones.
+    for (const width of [1440, 390, 320]) {
+      const { page, artifact } = await openReview(session.url, { width, height: 800 });
+      try {
+        if (width === 1440) {
+          await noteOn(page, artifact, "#title", "Shorten the title");
+          await noteOn(page, artifact, "#p1", "Say how long each step takes");
+        }
+        await page.waitFor("document.getElementById('send').textContent.includes('2 notes')");
+        for (const size of ["s", "m", "l", "xl", "xxl"]) {
+          await page.eval(`document.querySelector('#textSize [data-size="${size}"]').click()`);
+          await page.waitFor(`document.documentElement.dataset.textSize === "${size}"`);
+          const { sideways, controls } = JSON.parse(
+            await page.eval(reachability(["#approve", "#send"])),
+          );
+          const spills = JSON.parse(
+            await page.eval(`JSON.stringify(["approve", "send"].filter((id) => {
+              const button = document.getElementById(id);
+              return button.scrollWidth > button.clientWidth || button.scrollHeight > button.clientHeight;
+            }))`),
+          );
+          seen[`${size} at ${width}`] = {
+            sideways,
+            cut: controls.filter((c) => !c.reachable),
+            spills,
+          };
+        }
+      } finally {
+        // Every later review in this browser opens at the size picked last.
+        await page.eval("localStorage.setItem('textSize', 'm')");
+        await page.close();
+      }
+    }
+    assert.deepEqual(
+      seen,
+      Object.fromEntries(
+        Object.keys(seen).map((at) => [at, { sideways: [], cut: [], spills: [] }]),
+      ),
+      "the two buttons at each text size and width",
+    );
+    rmSync(dirname(file), { recursive: true, force: true });
+  },
+);
+
 const CELL = (row) => `main > table > tbody > tr:nth-of-type(${row}) > td:nth-of-type(2)`;
 
 /** Waits for the frame to paint `count` pins, and says where each stands against its target. */
@@ -8457,8 +8782,9 @@ test(
     assert.deepEqual(headings, ["Command", "Trigger", "Rollback", "Trigger"]);
 
     // A turns Annotate off from inside the page, and on again.
-    const a = () => page.key("a", { code: "KeyA", keyCode: 65, text: "a" });
-    await a();
+    const a = (key = "a") => page.key(key, { code: "KeyA", keyCode: 65, text: key });
+    // With Caps Lock on too.
+    await a("A");
     await page.waitFor("document.body.dataset.annotate === '0'");
     assert.equal(await page.eval("String(document.getElementById('annotate').checked)"), "false");
     await a();
@@ -8578,6 +8904,59 @@ function inkOf(shot, rect, ground) {
       best = Math.max(best, contrast(shot.pixel(x, y), ground));
   return best;
 }
+
+// A page that sets no background stood on a warm grey of the chrome's own in light, and in dark a page
+// that follows the reviewer's scheme showed white words on it, at 1.1:1. After a save Chromium
+// leaves the frame of a light page unfilled about one time in five (docs/ENGINEERING-NOTES.md).
+test(
+  "a page that sets no background stands on the ground a browser gives it, light and dark, after a save too",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const WHITE = [255, 255, 255];
+    const BLACK = [0, 0, 0];
+    for (const [scheme, declared, ground] of [
+      ["light", "normal", WHITE],
+      ["light", "light dark", WHITE],
+      ["dark", "normal", WHITE],
+      ["dark", "light dark", BLACK],
+      ["dark", "dark", BLACK],
+    ]) {
+      const { file, html } = copyOfFixture();
+      // In place of the fixture's own sheet, which paints a background.
+      const styled = html.replace(
+        '<link rel="stylesheet" href="plan.css" />',
+        `<style>:root { color-scheme: ${declared} }</style>`,
+      );
+      writeFileSync(file, styled);
+      const url = (await cli([file], lab.env)).json().session.url;
+      const page = await browser.page("about:blank");
+      try {
+        await page.send("Emulation.setEmulatedMedia", {
+          features: [{ name: "prefers-color-scheme", value: scheme }],
+        });
+        await page.navigate(url);
+        await reviewIn(page);
+        const [x, y] = JSON.parse(
+          await page.eval(`(() => {
+            const box = document.getElementById('artifact').getBoundingClientRect();
+            return JSON.stringify([Math.round(box.right) - 24, Math.round(box.top) + 24]);
+          })()`),
+        );
+        const stands = (when) =>
+          until(async () => contrast((await screenshotOf(page)).pixel(x, y), ground) < 1.25, {
+            what: `a ${declared} page on ${ground} ${when}, for a ${scheme} reviewer`,
+          });
+        await stands("as it opens");
+        writeFileSync(file, styled.replace("Rollback", "Roll back"));
+        await page.waitFor("document.body.dataset.revision === '1'");
+        await stands("after a save");
+      } finally {
+        await page.close();
+        rmSync(dirname(file), { recursive: true, force: true });
+      }
+    }
+  },
+);
 
 test(
   "the chrome, a Markdown page, its pins and its highlight follow the reviewer's light or dark preference, at AA in screenshot pixels",

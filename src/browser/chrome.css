@@ -23,8 +23,9 @@
 
 :root {
   color-scheme: light dark;
-  /* The page under review, not chrome: it shows only until the artifact paints its own ground. */
-  --paper: oklch(96% 0.005 90);
+  /* The page under review, not chrome: the ground a browser gives a page that paints none. The page
+     names it once it loads (`ground` in sdk.js), since its scheme need not be the reviewer's. */
+  --paper: Canvas;
 }
 
 * {
@@ -579,6 +580,15 @@ body {
   margin: 0;
   font-size: var(--hw-text-sm);
   text-wrap: pretty;
+}
+
+/* At a large text size one line of the label is wider than the room beside Approve, and the margin
+   would cut the button off, so the label wraps. A second row would cost a phone its list of notes. */
+.send-row .send-button {
+  min-width: 0;
+  padding: var(--hw-space-4) var(--hw-space-8);
+  white-space: normal;
+  text-wrap: balance;
 }
 
 .dialog-form {

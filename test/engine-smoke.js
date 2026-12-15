@@ -63,6 +63,7 @@ async function smoke(engine) {
     await act(browser, enterIsNotThePages, lab);
     await act(browser, clickInsideTheGate, lab);
     await act(browser, endKeepsTheCard, lab);
+    await act(browser, escapeChoosesNothing, lab);
     await act(browser, readingPlace, lab, engine);
     await act(browser, wordPage, lab, engine);
     await act(browser, keysAfterAMouseNote, lab, engine);
@@ -74,6 +75,7 @@ async function smoke(engine) {
       once.push(await act(browser, oneShotRound, lab, engine, round));
     }
     await act(browser, keyboardNoteRefocuses, lab, engine);
+    await act(browser, cancelledNoteRefocuses, lab, engine);
     await act(browser, addAfterAnIdle);
     await act(browser, faceRefusedOffline, lab);
     const schemes = [];
@@ -351,6 +353,38 @@ async function endKeepsTheCard(page, lab) {
     NOTE,
     "the card the end would have closed still shows the reviewer's words",
   );
+}
+
+/**
+ * WebKit and Firefox keep a dialog's last choice when Escape closes it, where Chromium clears it: in a
+ * review approved once and opened again, Escape in the End dialog approved the page and dropped its notes.
+ */
+async function escapeChoosesNothing(page, lab) {
+  const dir = join(lab.dir, "escape");
+  mkdirSync(dir);
+  const file = join(dir, "plan.html");
+  copyFileSync(fixture, file);
+  const { session } = (await cli([file], lab.env)).json();
+  await open(page, session.url);
+  await page.click("#approve");
+  await page.click("#endApprove");
+  await page.waitForFunction(() => document.getElementById("notice").dataset.tone === "success");
+  await cli([file, "--reopen"], lab.env);
+  await page.waitForFunction(() => document.body.dataset.annotate === "1");
+  await page.frameLocator("#artifact").frameLocator("#page").locator("#title").click();
+  await page.waitForFunction(() => document.activeElement?.id === "cardText");
+  await page.keyboard.type(NOTE);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".mark:not(.sent)").length === 1);
+  await pageBack(page);
+  await page.click("#end");
+  await page.waitForFunction(() => document.getElementById("endDialog").open);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.getElementById("endDialog").open);
+  // Send works only on a review still open with its note, so the note arriving rules the end out.
+  await page.click("#send");
+  const polled = (await cli(["poll", file, "--timeout-ms", "10000"], lab.env)).json();
+  assert.deepEqual([polled.status, polled.prompts?.[0]?.prompt], ["feedback", NOTE]);
 }
 
 /**
@@ -701,6 +735,27 @@ async function keyboardNoteRefocuses(page, lab, engine) {
   await page.keyboard.press("Tab");
   // The stop after the noted paragraph is the first header cell of the table under it.
   await artifact.waitForFunction(() => document.activeElement.textContent.trim() === "Step");
+}
+
+/**
+ * A note made by keyboard and given up, by Escape or by Enter on Cancel, puts the reviewer back where
+ * they were too. In Firefox both left the focus on nothing, and the next Tab went to the chrome.
+ */
+async function cancelledNoteRefocuses(page, lab, engine) {
+  for (const way of ["Escape", "Cancel"]) {
+    await keyboardCard(page, lab, `cancelled-${way}`);
+    await page.keyboard.type("Never mind");
+    if (way === "Cancel") await page.focus("#cardCancel");
+    await page.keyboard.press(way === "Cancel" ? "Enter" : "Escape");
+    const artifact = await pageBack(page);
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.id),
+      "artifact",
+      `${engine}: the page holds the focus after ${way} closes a note made by keyboard`,
+    );
+    await page.keyboard.press("Tab");
+    await artifact.waitForFunction(() => document.activeElement.textContent.trim() === "Step");
+  }
 }
 
 /**

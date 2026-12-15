@@ -19,11 +19,15 @@
   const MAX_FOCUSABLE = 2000;
   // The outline rides inside an agent's context window, so it is bounded in characters, not elements.
   const MAX_OUTLINE_CHARS = 2000;
-  // The blocks whose text a round compares, innermost only, so a changed paragraph inside a list item
-  // is marked once; as many as the review keeps a digest of (`changeBlocks` in src/limits.js).
+  // The blocks whose text a round compares, each by the words that are its own and no inner block's, so
+  // a changed paragraph inside a list item is marked once and the item's own line is compared too; as
+  // many as the review keeps a digest of (`changeBlocks` in src/limits.js). A change to this list raises
+  // `BLOCK_RULE` in src/session-store.js.
   const BLOCKS =
-    "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th, dt, dd, figcaption, caption, summary";
+    "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th, dt, dd, figcaption, caption, summary, div, section, article, main, aside, header, footer, nav, figure, address, details, form, fieldset, body";
   const MAX_BLOCKS = 5000;
+  // The pairs an ordered comparison may weigh, 2,000 changed blocks against 2,000: 8 MB and some 20 ms.
+  const MAX_COMPARED = 4_000_000;
   const QUOTE_CHARS = 32;
   let nonce = "";
   let annotate = false;
@@ -117,7 +121,7 @@
   // Under the pins: a bar beside each block that changed since the reviewer last sent.
   const changeLayer = document.createElement("div");
   pinRoot.prepend(changeLayer);
-  /** @type {{ element: Element, bar: HTMLElement }[]} */
+  /** @type {{ element: Element, own: Node | null, gone?: string, bar: HTMLElement }[]} */
   let changes = [];
   /** @type {{ n: number, state: string, selector: string, tag: string, text: string, target?: any, button: HTMLButtonElement, anchor: Element | Range | null }[]} */
   let pins = [];
@@ -134,6 +138,19 @@
   const squash = (text) => text.replace(/\s+/g, " ");
   const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
+  // What a browser paints behind a page that sets no background, in this page's own scheme. The frame
+  // is transparent wherever that scheme matches the chrome's, and Chromium does not always fill it
+  // where they differ, so the chrome paints this behind it (docs/ENGINEERING-NOTES.md).
+  function sendGround() {
+    const probe = document.createElement("div");
+    probe.style.cssText = "display:none!important;background-color:Canvas!important";
+    document.documentElement.append(probe);
+    send({ type: "ground", color: getComputedStyle(probe).backgroundColor });
+    probe.remove();
+  }
+  window.addEventListener("load", sendGround);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", sendGround);
+
   window.addEventListener("message", (event) => {
     // The chrome's messages arrive through the wrapper, served under the loopback name this page is not.
     if (event.source !== parent || event.origin !== wrapperOrigin) return;
@@ -142,6 +159,7 @@
       nonce = data.nonce;
       // A reload replaces the document, so the chrome hands back where the reviewer was reading.
       if (data.scroll) restoreScroll(data.scroll);
+      sendGround();
       setAnnotate(data.annotate);
       send({ type: "annotate-ok", on: annotate });
       // This page replaced one unloaded for a note, so H moves on from the element the note was on, and
@@ -156,23 +174,14 @@
       setTextSize(data.textSize);
       // The agent may have rewritten the page, so every note is found again by its anchor.
       setPins(data.pins);
-      const baseline = Array.isArray(data.baseline) ? new Set(data.baseline) : new Set();
       // The chrome counts the page shown only once it has finished loading, been put back where
       // the reviewer was, and become annotatable; anything earlier is a page still moving. The
       // outline goes with it for a note the chrome composes without a target, an answer.
       // The page's blocks go with it, so a note added now records the page as the reviewer saw it.
-      whenLoaded(() => {
-        const blocks = pageBlocks();
-        markChanges(
-          baseline.size === 0 ? [] : blocks.filter(({ digest }) => !baseline.has(digest)),
-        );
-        send({
-          type: "shown",
-          structure: pageOutline(),
-          blocks: blocks.map(({ digest }) => digest),
-          changed: changes.length,
-        });
-      });
+      whenLoaded(() => showChanges(data.baseline));
+    } else if (data?.nonce === nonce && data.type === "baseline") {
+      // The reviewer sent, so what changed is measured from here on.
+      whenLoaded(() => showChanges(data.baseline));
     } else if (data?.nonce === nonce && data.type === "annotate") {
       setAnnotate(data.on);
       // The chrome cannot otherwise know when this arrived: it posts into a
@@ -696,20 +705,118 @@
     return lines.join("\n");
   }
 
-  /** Every visible innermost block with text, and a 32-bit FNV-1a digest of that text. */
+  /** Marks what changed since `baseline`, and tells the chrome what this page shows. */
+  function showChanges(baseline) {
+    const blocks = pageBlocks();
+    markChanges(changedBlocks(blocks, Array.isArray(baseline) ? baseline : []));
+    send({
+      type: "shown",
+      structure: pageOutline(),
+      blocks: blocks.map(({ digest }) => digest),
+      changed: changes.length,
+    });
+  }
+
+  /**
+   * The blocks not in `before`, and the block beside each place one was taken out. Both are taken in
+   * page order: the longest run of blocks the two share in the same order is what stayed, so a cell
+   * that now reads "Yes" is found though another always did.
+   */
+  function changedBlocks(blocks, before) {
+    if (before.length === 0 || blocks.length === 0) return [];
+    let start = 0;
+    let end = blocks.length;
+    let was = before.length;
+    while (start < end && start < was && blocks[start].digest === before[start]) start += 1;
+    while (end > start && was > start && blocks[end - 1].digest === before[was - 1]) {
+      end -= 1;
+      was -= 1;
+    }
+    const now = blocks.slice(start, end);
+    const then = before.slice(start, was);
+    if (now.length * then.length > MAX_COMPARED) {
+      const known = new Set(then);
+      return now.filter(({ digest }) => !known.has(digest));
+    }
+    const width = then.length + 1;
+    const shared = new Uint16Array((now.length + 1) * width);
+    for (let i = now.length - 1; i >= 0; i -= 1)
+      for (let j = then.length - 1; j >= 0; j -= 1)
+        shared[i * width + j] =
+          now[i].digest === then[j]
+            ? shared[(i + 1) * width + j + 1] + 1
+            : Math.max(shared[(i + 1) * width + j], shared[i * width + j + 1]);
+    const changed = [];
+    // How many fewer of each text there are: a block that only moved was not taken out.
+    const fewer = new Map();
+    for (const digest of then) fewer.set(digest, (fewer.get(digest) ?? 0) + 1);
+    for (const { digest } of now) fewer.set(digest, (fewer.get(digest) ?? 0) - 1);
+    // Since the last block that stayed: how many went, and how many changed ones stand in their place.
+    let gone = 0;
+    let added = 0;
+    const stayed = (block, side) => {
+      if (gone > added) changed.push({ ...block, gone: side });
+      gone = 0;
+      added = 0;
+    };
+    const skip = (digest) => {
+      if (fewer.get(digest) <= 0) return;
+      fewer.set(digest, fewer.get(digest) - 1);
+      gone += 1;
+    };
+    let j = 0;
+    for (let i = 0; i < now.length; i += 1) {
+      while (
+        j < then.length &&
+        now[i].digest !== then[j] &&
+        shared[i * width + j + 1] >= shared[(i + 1) * width + j]
+      ) {
+        skip(then[j]);
+        j += 1;
+      }
+      if (j < then.length && now[i].digest === then[j]) {
+        j += 1;
+        stayed(now[i], "before");
+      } else {
+        changed.push(now[i]);
+        added += 1;
+      }
+    }
+    // On a page past the limit, the last blocks were pushed out of the count, not off the page.
+    if (blocks.length < MAX_BLOCKS) for (; j < then.length; j += 1) skip(then[j]);
+    if (end < blocks.length) stayed(blocks[end], "before");
+    else stayed(blocks[end - 1], "after");
+    return changed;
+  }
+
+  /**
+   * Every visible block with words of its own, and a 32-bit FNV-1a digest of them. `own` is where they
+   * start in a block that holds others, whose box is all of theirs.
+   */
   function pageBlocks() {
+    const words = new Map();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!/\S/.test(node.textContent) || node.parentElement?.closest("script, style, noscript"))
+        continue;
+      const element = node.parentElement?.closest(BLOCKS);
+      if (!element) continue;
+      const held = words.get(element);
+      if (held) held.text += node.textContent;
+      else words.set(element, { text: node.textContent, first: node });
+    }
     const blocks = [];
-    for (const element of document.body.querySelectorAll(BLOCKS)) {
+    for (const [element, held] of words) {
       if (blocks.length >= MAX_BLOCKS) break;
-      if (element.querySelector(BLOCKS) || !element.checkVisibility()) continue;
-      const text = squash(element.textContent ?? "").trim();
-      if (text === "") continue;
+      if (!element.checkVisibility()) continue;
+      const own = element.querySelector(BLOCKS) ? held.first : null;
+      const text = squash(held.text).trim();
       let digest = 0x811c9dc5;
       for (let i = 0; i < text.length; i += 1) {
         digest ^= text.charCodeAt(i);
         digest = Math.imul(digest, 0x01000193) >>> 0;
       }
-      blocks.push({ element, digest });
+      blocks.push({ element, own, digest });
     }
     return blocks;
   }
@@ -719,16 +826,20 @@
     const change = changes[((i % changes.length) + changes.length) % changes.length];
     if (!change) return;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    change.element.scrollIntoView({ block: "center", behavior: still ? "instant" : "smooth" });
+    // A block that holds others can be taller than the window, and its own words anywhere in it.
+    (change.own ? change.bar : change.element).scrollIntoView({
+      block: "center",
+      behavior: still ? "instant" : "smooth",
+    });
   }
 
   function markChanges(changed) {
     for (const { bar } of changes) bar.remove();
-    changes = changed.map(({ element }) => {
+    changes = changed.map(({ element, own, gone }) => {
       const bar = document.createElement("div");
       bar.className = "change";
       changeLayer.append(bar);
-      return { element, bar };
+      return { element, own, gone, bar };
     });
     placeChanges();
   }
@@ -737,12 +848,18 @@
   // changed lines: beside a block it could land on a list's marker or the block's first letter.
   function placeChanges() {
     const origin = pinHost.getBoundingClientRect();
-    for (const { element, bar } of changes) {
-      const box = element.getBoundingClientRect();
+    for (const { element, own, gone, bar } of changes) {
+      const words = document.createRange();
+      words.selectNodeContents(own ?? element);
+      // Words the page does not paint, as an image's title, leave the whole block to stand beside.
+      const said = words.getBoundingClientRect();
+      const box = own && said.height > 0 ? said : element.getBoundingClientRect();
       bar.hidden = !element.isConnected || box.height === 0;
       bar.style.left = `${2 - origin.left}px`;
-      bar.style.top = `${box.top - origin.top}px`;
-      bar.style.height = `${box.height}px`;
+      // Where a block was taken out there is nothing to stand beside, so a short, wide mark sits in the gap.
+      bar.style.width = gone ? "12px" : "";
+      bar.style.top = `${(gone === "after" ? box.bottom : box.top - (gone ? 4 : 0)) - origin.top}px`;
+      bar.style.height = `${gone ? 4 : box.height}px`;
     }
   }
 
@@ -1195,7 +1312,7 @@
     placing = true;
     requestAnimationFrame(() => {
       placing = false;
-      placePins();
+      if (pins.length > 0) placePins();
       placeChanges();
     });
   };
@@ -1300,7 +1417,7 @@
     const command = event.metaKey || event.ctrlKey;
     if (command && event.key === "Enter") send({ type: "key", action: "send" });
     else if (command) return;
-    else if (event.key === "a") send({ type: "key", action: "annotate" });
+    else if (event.key.toLowerCase() === "a") send({ type: "key", action: "annotate" });
     else if (event.key.toLowerCase() === "h" && annotate && !open)
       jumpHeading(event.shiftKey ? -1 : 1);
     else return;

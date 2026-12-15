@@ -24,7 +24,7 @@ One reviewer, one local file, and nothing leaves your machine: see [Limits](#lim
 - **Edits land on the right lines.** Markdown notes give the block's line numbers.
 - **Every note gets an answer.** Done, Declined with a reason, or a question.
 - **You keep your place.** When the agent saves its edit, the page reloads where you were reading.
-- **You see what changed.** The next round marks every block the agent changed since you sent.
+- **You see what changed.** The next round marks every block the agent changed, added or moved since you sent.
 - **Approve ends it.** The agent hears that the page is done, not just that you stopped.
 
 Use it for the long plans, reports, specs and docs pages an agent writes you as HTML or Markdown, from any agent that runs shell commands.
