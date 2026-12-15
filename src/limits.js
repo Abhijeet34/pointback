@@ -9,6 +9,9 @@ export const limits = Object.freeze({
   // The agent's reply is read on a note in the margin, so it is a sentence or two, not a document.
   replyChars: 2000,
   structureChars: 4096,
+  // The page's blocks as the reviewer last sent on them, one 32-bit digest each, so the next round can
+  // mark what changed; a page with more marks only its first blocks.
+  changeBlocks: 5000,
   sessions: 64,
   concurrentPolls: 32,
   eventStreams: 64,

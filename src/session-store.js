@@ -135,6 +135,11 @@ export class SessionStore {
       session.root = dirname(session.file);
       upgraded = true;
     }
+    // What a round's changes are measured from only marks the page, so a malformed one is dropped.
+    if (session.baseline !== undefined && !isBlocks(session.baseline)) {
+      delete session.baseline;
+      upgraded = true;
+    }
     // A session stored before `numbered` existed can only take the file as it finds it.
     if (session.numbered === undefined) {
       session.numbered = signature(session.file);
@@ -408,7 +413,10 @@ export class SessionStore {
       chat: session.chat,
       drafts: session.drafts ?? [],
       presence: this.presence(key),
-      ended: session.endedAt ? { by: session.endedBy, at: session.endedAt } : null,
+      ended: session.endedAt
+        ? { by: session.endedBy, at: session.endedAt, ...verdictOf(session) }
+        : null,
+      baseline: session.baseline ?? [],
       gone: !existsSync(session.file),
     };
   }
@@ -432,7 +440,7 @@ export class SessionStore {
    * Keeps a note the reviewer added, stamped now: the moment it was written is the moment it
    * reached the daemon. Capped at one send's worth, since Send promotes every draft as one batch.
    */
-  addDraft(key, raw, structure) {
+  addDraft(key, raw, structure, blocks) {
     const session = this.get(key);
     const drafts = session.drafts ?? [];
     if (drafts.length >= limits.promptsPerRequest)
@@ -444,8 +452,10 @@ export class SessionStore {
     if (note.answers !== undefined && !session.chat.some((entry) => entry.uid === note.answers))
       throw new HttpError(400, `prompt.answers names no note in this review: ${note.answers}`);
     const outline = structure === undefined ? undefined : validateStructure(structure);
+    const digests = blocks === undefined ? undefined : validateBlocks(blocks);
     drafts.push({ id: randomBytes(8).toString("hex"), ...note, at: new Date().toISOString() });
     if (outline !== undefined) session.draftStructure = outline;
+    if (digests !== undefined) session.draftBlocks = digests;
     return this.#draftsChanged(session, drafts);
   }
 
@@ -476,20 +486,33 @@ export class SessionStore {
     const session = this.get(key);
     if (!session.drafts?.length) throw new HttpError(400, "no notes to send");
     const result = this.queue(key, session.drafts, session.draftStructure);
+    this.#roundSent(session);
     this.#draftsChanged(session, [], session.chat.slice(-result.accepted));
     return result;
   }
 
   #draftsChanged(session, drafts, sent) {
     session.drafts = drafts;
-    if (drafts.length === 0) delete session.draftStructure;
+    if (drafts.length === 0) {
+      delete session.draftStructure;
+      delete session.draftBlocks;
+    }
     session.lastActive = new Date().toISOString();
     this.#persist(session);
     // Every tab on the review shows the same unsent notes, whichever of them changed the list.
     // Notes that left for the agent travel in the same event, so a tab moves them in one step and
     // ahead of any reply to them; a refetch could be answered before a reply and read after it.
-    this.#events.emit(session.key, { type: "drafts", drafts, ...(sent && { sent }) });
+    this.#events.emit(session.key, {
+      type: "drafts",
+      drafts,
+      ...(sent && { sent, baseline: session.baseline ?? [] }),
+    });
     return { drafts };
+  }
+
+  /** The page as the reviewer sent on it becomes what the next round's changes are measured from. */
+  #roundSent(session) {
+    if (session.draftBlocks) session.baseline = session.draftBlocks;
   }
 
   #accept(session, prompts, structure) {
@@ -566,18 +589,22 @@ export class SessionStore {
    * Ends the review. `drafts` says what happens to the unsent notes in the same step, so a
    * send-and-end can never strand them: "send" queues them, "discard" drops them, and leaving it
    * out keeps them sendable, which is what the agent's own end does. `by` is who closed the loop:
-   * a user end refuses a plain reopen, an agent end does not.
+   * a user end refuses a plain reopen, an agent end does not. A reviewer who approves gives
+   * `verdict` "approved", and has no unsent note left to contradict it.
    */
-  end(key, by, drafts) {
+  end(key, by, drafts, verdict) {
     const session = this.get(key);
     // A review whose file moved or was deleted has nothing left to end; whoever asked, and every
     // open tab, is told that instead, so the answer is the one a poll on that path gets.
     if (!existsSync(session.file)) return this.#gone(session);
     const unsent = session.drafts ?? [];
+    if (verdict === "approved" && unsent.length > 0 && drafts !== "discard")
+      throw new HttpError(409, "send or discard the unsent notes before approving");
     const queued =
       drafts === "send" && unsent.length > 0
         ? this.#accept(session, unsent, session.draftStructure)
         : 0;
+    if (queued > 0) this.#roundSent(session);
     if (drafts === "send" || drafts === "discard")
       this.#draftsChanged(session, [], queued > 0 ? session.chat.slice(-queued) : undefined);
     // Who closed the loop is the first answer, not the last. An agent tidying up after the
@@ -586,12 +613,13 @@ export class SessionStore {
     if (!session.endedAt) {
       session.endedAt = new Date().toISOString();
       session.endedBy = by;
+      if (verdict) session.verdict = verdict;
     }
     const endedBy = session.endedBy;
     this.#clearWorking(key);
     this.#persist(session);
-    this.#events.emit(key, { type: "ended", by: endedBy, queued });
-    return { status: "ended", ended_by: endedBy, queued };
+    this.#events.emit(key, { type: "ended", by: endedBy, queued, ...verdictOf(session) });
+    return { status: "ended", ended_by: endedBy, queued, ...verdictOf(session) };
   }
 
   /**
@@ -622,6 +650,7 @@ export class SessionStore {
     if (!session.endedAt) return;
     delete session.endedAt;
     delete session.endedBy;
+    delete session.verdict;
     this.#persist(session);
     this.#events.emit(key, { type: "reopened" });
   }
@@ -648,7 +677,7 @@ export class SessionStore {
       delete session.unacked;
       this.#persist(session);
     }
-    const ended = session.endedAt ? { ended_by: session.endedBy } : null;
+    const ended = session.endedAt ? { ended_by: session.endedBy, ...verdictOf(session) } : null;
     // Notes already taken or queued are still delivered after the file goes; once there is
     // nothing left to deliver, a gone file is the answer, ahead of an end.
     const final = !existsSync(session.file)
@@ -984,6 +1013,27 @@ function validateTarget(raw) {
     return media;
   }
   throw new HttpError(400, "unknown target.type");
+}
+
+/** The reviewer's verdict on an ended review, when they gave one. */
+const verdictOf = (session) => (session.verdict ? { verdict: session.verdict } : {});
+
+/** The page's block digests as the chrome read them from the page: 32-bit integers, bounded in count. */
+function validateBlocks(raw) {
+  if (!isBlocks(raw))
+    throw new HttpError(
+      400,
+      `blocks must be at most ${limits.changeBlocks} 32-bit unsigned integers`,
+    );
+  return raw;
+}
+
+function isBlocks(raw) {
+  return (
+    Array.isArray(raw) &&
+    raw.length <= limits.changeBlocks &&
+    raw.every((digest) => Number.isInteger(digest) && digest >= 0 && digest <= 0xffffffff)
+  );
 }
 
 function validateStructure(raw) {

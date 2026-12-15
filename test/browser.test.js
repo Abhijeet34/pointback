@@ -5490,6 +5490,66 @@ test(
 );
 
 test(
+  "the next round marks what the agent changed since the reviewer sent, and Approve tells the agent the page is done",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page;
+    try {
+      const { file, html } = copyOfFixture();
+      const url = (await cli([file], own.env)).json().session.url;
+      let artifact;
+      ({ page, artifact } = await openReview(url));
+      await page.waitFor("document.body.dataset.revision === '0'");
+      const changed = "document.getElementById('changed').textContent";
+      assert.equal(await page.eval(changed), "", "a first round has nothing to compare with");
+      await noteOn(page, artifact, "#p1", "Say which three steps");
+      // A verdict over a note still unsent would contradict it, so the dialog does not offer one.
+      await clickOn(page, "document.getElementById('end')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      assert.equal(await page.eval("document.getElementById('endApprove').hidden"), true);
+      await clickOn(page, "document.querySelector('#endDialog [value=cancel]')");
+      await page.waitFor("!document.getElementById('endDialog').open");
+      await clickOn(page, "document.getElementById('send')");
+      await page.waitFor("document.querySelectorAll('.mark.sent').length === 1");
+      const batch = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
+      assert.equal(batch.status, "feedback");
+
+      // The agent rewrites one block, so one place is marked, and nothing the agent left alone is.
+      writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>When to roll back</h3>"));
+      await page.waitFor("document.body.dataset.revision === '1'");
+      await page.waitFor(
+        `${changed} === "One place has changed since you last sent, marked at the left edge of the page."`,
+      );
+
+      await clickOn(page, "document.getElementById('end')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      assert.deepEqual(
+        JSON.parse(
+          await page.eval(`JSON.stringify({
+            approve: !document.getElementById('endApprove').hidden,
+            endAccent: document.getElementById('endGo').classList.contains('hw-btn--accent'),
+          })`),
+        ),
+        { approve: true, endAccent: false },
+        "with nothing unsent, Approve is the dialog's one accent",
+      );
+      await clickOn(page, "document.getElementById('endApprove')");
+      await page.waitFor(noticeSays("You approved this review."));
+      const polled = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
+      assert.deepEqual(
+        { status: polled.status, verdict: polled.verdict, by: polled.ended_by },
+        { status: "ended", verdict: "approved", by: "user" },
+      );
+      assert.match(polled.next_step, /^The reviewer approved this page, so it is done\./);
+    } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
   "a tab whose health check is proven ends its review with End review, and the agent hears the end",
   { skip: !executable && "no browser found" },
   async () => {
@@ -9223,7 +9283,7 @@ test(
       POINTBACK_POLL_REQUEST_MS: "200",
     });
     assert.equal(polled.code, 0, polled.stderr);
-    assert.deepEqual(polled.json(), { status: "waiting" });
+    assert.equal(polled.json().status, "waiting");
     await page.waitFor("document.getElementById('presence').dataset.state === 'waiting'");
     assert.deepEqual(
       JSON.parse(await page.eval("JSON.stringify(window.presenceSeen)")),

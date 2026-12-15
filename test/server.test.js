@@ -624,6 +624,7 @@ test("the event stream greets a tab, supersedes the older one and is capped", as
     chat,
     presence: { state: "waiting" },
     ended: null,
+    baseline: [],
     gone: false,
     drafts: [],
     outside: [],
@@ -806,6 +807,21 @@ test("the reviewer ends the review with the queue attached, and only a reopen re
     }),
     400,
   );
+  // Only the reviewer approves, and approved is the one verdict there is.
+  for (const body of [
+    { by: "agent", verdict: "approved" },
+    { by: "user", verdict: "fine" },
+  ]) {
+    assert.equal(
+      await status(`/api/${opened.key}/end`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      }),
+      400,
+      JSON.stringify(body),
+    );
+  }
 });
 
 test("an idle connection is still open past the 5 s Node closes one at by default, so an add reuses it", async () => {

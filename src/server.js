@@ -355,7 +355,7 @@ async function api(req, res, url, ctx) {
     return sendJson(res, 200, ctx.store.bootstrap(key));
   if (req.method === "POST" && action === "drafts") {
     const body = await readJsonBody(req);
-    return sendJson(res, 200, ctx.store.addDraft(key, body.draft, body.structure));
+    return sendJson(res, 200, ctx.store.addDraft(key, body.draft, body.structure, body.blocks));
   }
   // Send: the reviewer's notes reach the agent only as drafts this server already holds.
   if (req.method === "POST" && action === "prompts") {
@@ -372,7 +372,9 @@ async function api(req, res, url, ctx) {
       throw new HttpError(400, "by must be user or agent");
     if (body.drafts !== undefined && body.drafts !== "send" && body.drafts !== "discard")
       throw new HttpError(400, "drafts must be send or discard");
-    return reply(res, ctx.store.end(key, body.by, body.drafts));
+    if (body.verdict !== undefined && (body.verdict !== "approved" || body.by !== "user"))
+      throw new HttpError(400, "verdict must be approved, and only the reviewer gives it");
+    return reply(res, ctx.store.end(key, body.by, body.drafts, body.verdict));
   }
   throw new HttpError(405, "method not allowed");
 }
