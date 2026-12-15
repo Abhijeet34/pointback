@@ -20,8 +20,8 @@ on:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  # A superseded pull request run is noise. A superseded push run on main is the
-  # only record that the merged commit was ever green.
+  # A superseded pull request run is noise. A push run on main is the secret scan
+  # of that commit, and is left to finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -33,7 +33,10 @@ permissions:
 jobs:
   check:
     name: check
-    if: github.event_name != 'schedule'
+    # Not on a push to main: the ruleset lets in only a squash of a branch built on the current main, so
+    # the tree is the one this job passed on the pull request, and release.yml runs the same suite on it
+    # on three platforms.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # A backstop, never the mechanism. A job that outlives this is reported
     # `cancelled`, which carries no verdict and which the `checks` aggregate can
