@@ -1,6 +1,6 @@
 # Develop pointback
 
-Use this guide to build, test and change pointback itself: the gate, the browser suites, the platform matrix and the vendored house design files.
+Use this guide to build, test and change pointback itself: the gate, the browser suites, the platform matrix and the house style files.
 
 ## Before you start
 
@@ -45,14 +45,13 @@ Playwright's WebKit is the engine Safari is built on rather than Safari itself; 
 The product name lives in `package.json` and is derived everywhere else through `src/identity.js`; `test/identity.test.js` fails if it appears anywhere else under `src/`.
 The mark is `src/browser/icon.svg`, the house pin answered: its square corner is the point and the dot at its centre the answer, drawn on a 16px grid so the tab icon stays crisp; it follows the tab strip's light or dark scheme, and the same paths are inlined in `chrome.html` beside the wordmark.
 `src/browser/icon-32.png` is the fallback for browsers that take no SVG tab icon, rendered from the SVG with `rsvg-convert -w 32 -h 32 src/browser/icon.svg -o src/browser/icon-32.png`; regenerate it whenever the SVG changes.
-The chrome is built from the house design system, [halderworks-design](https://github.com/Abhijeet34/halderworks-design): its buttons, switch, popover, dialog, notes, pins, segmented control and text areas are the house components, and `chrome.css` lays them out with the house roles and scales alone; its only colour literal is `--paper`, which stands in for the page under review until that page paints its own ground.
+The chrome is built from pointback's own house styles in `src/browser/house/`: its buttons, switch, popover, dialog, notes, pins, segmented control and text areas are the house components, and `chrome.css` lays them out with the house roles and scales alone; its only colour literal is `--paper`, which stands in for the page under review until that page paints its own ground.
 Every size is rem on the house ramp, so `data-text-size` on `<html>` (13 to 22 px at the root) grows the whole chrome.
 The bar's Aa button opens the five steps, S to XL and XXL, in a house popover, and the size reaches a rendered Markdown page, the review's own, while an HTML page keeps the sizes its author set; this browser keeps the choice for the next review, and each step is a share of the browser's own default size, so a reviewer who raised that keeps the raise.
 The faces are Archivo for the interface, IBM Plex Mono for file names, and Literata for a rendered Markdown page's prose, served by the daemon from `src/browser/house/fonts/` with their OFL texts, so a review makes no request off loopback.
 The pins inside the page under review cannot load the chrome's sheets, so `sdk.js` draws them with the house pin's shape and its roles, light and dark, as literals.
-Its brand ramps, `roles.css`, `scales.css`, `components.css`, `radiogroup.js` (the segmented control's arrow keys) and the three faces are vendored byte for byte into `src/browser/house/`, and `src/browser/house/pin.json` records the commit they came from and each file's SHA-256; `.gitattributes` keeps that directory out of line-ending normalisation, because IBM Plex Mono's `OFL.txt` is CRLF upstream.
-A copy rather than a package, because the house publishes no package and the chrome makes no request off the daemon; a commit rather than a branch, because a look that changes when someone else merges is not one anybody reviewed.
-`test/house.test.js` fails if a vendored file differs from its recorded digest, so a hand edit there is drift: change the house and move the pin with `node scripts/sync-house.js ../halderworks-design`, which refuses a checkout with an uncommitted change to any file it vendors.
+`brand.tokens.css` holds the colour ramps, `roles.css` what each step is for, `scales.css` type, space and motion, `components.css` the controls, and `radiogroup.js` the segmented control's arrow keys; `.gitattributes` keeps the faces out of line-ending normalisation, because IBM Plex Mono's `OFL.txt` is CRLF.
+Every ramp step keeps a contrast floor that `roles.css` lists; nothing checks it on an edit, so measure a changed step against it.
 The chrome and a rendered Markdown page follow the reviewer's `prefers-color-scheme`, light or dark, from the same roles.
 `docs/GIT-WORKFLOW.md` covers how a change reaches `main`, how a release is cut, and what npm does and does not permit when one has to be withdrawn.
 

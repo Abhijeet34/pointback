@@ -35,8 +35,7 @@ test("env reads only the prefixed variable and treats empty as unset", () => {
 test("the product name appears in src only inside identity.js", () => {
   let hits = "";
   try {
-    // The house files are upstream's bytes, pinned by digest, and name upstream's brand file.
-    const pathspec = ["src", ":!src/identity.js", ":!src/browser/house"];
+    const pathspec = ["src", ":!src/identity.js"];
     hits = execFileSync("git", ["grep", "-l", "-i", name, "--", ...pathspec], {
       cwd: root,
       encoding: "utf8",

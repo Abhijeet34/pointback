@@ -51,7 +51,7 @@ Rules almost every agent session here needs, each with a pointer to the file tha
 - `npm test` runs `test/browser.test.js` as two halves in two processes, the second through `test/browser-2.test.js`; tests that depend on each other stay on one side of `SECOND_HALF`, and the file run on its own runs whole.
 - Each half of the browser suite launches Chrome once, before it opens its shared review, against one `LAUNCH_MS` deadline that its `before` hook outlasts (`LAUNCH_BOUND_MS` in `test/helpers/cdp.js`); a slow first launch on `windows-2025` or `ubuntu-24.04` is a cold disk, read first and never a reason for a second attempt or a bound of its own (`docs/ENGINEERING-NOTES.md`).
 - `README.md` is a browser-suite fixture: its Install paragraph opens with `` `parse5` ``.
-- The vendored house files under `src/browser/house/` are never edited; move the pin with `node scripts/sync-house.js`.
+- The chrome's own styles are `src/browser/house/`: ramps, roles, scales, components and the three faces. Measure a ramp step's contrast floor (`roles.css` lists them) before changing it.
   The chrome uses `--hw-*` roles and rem sizes only (`src/browser/chrome.css`).
   The chrome, the rendered Markdown and the pins follow `prefers-color-scheme`; the chrome, `wrapper.html` and the Markdown page each declare `color-scheme: light dark`, and the pins' house values per scheme live in `ROLES` in `src/browser/sdk.js` (`docs/ENGINEERING-NOTES.md`).
 - Windows: `fileURLToPath`, never `new URL(...).pathname`; `realpathSync.native` wherever a path is watched or keyed; a read of a file another process is writing treats failure as "not yet"; in a test, no `shasum`, and spawning `npm` needs `shell: true`.
@@ -64,7 +64,7 @@ Rules almost every agent session here needs, each with a pointer to the file tha
 - Every note, in the card, an answer or a margin edit, takes the page out of the wrapper before it gets the focus, so no page document exists while a note is open (`intoNote` in `src/browser/chrome.js`, owner `docs/THREAT-MODEL.md`); never give a note field the focus another way.
   The page loaded once the note is done is a new document with a target of its own: a test moves its handle onto it with `pageBack` (`test/browser.test.js`, `test/engine-smoke.js`), and counts the page's keys through the console channel of `test/fixtures/focus-calls.html`, never a window flag, since the frame goes with the unload.
 - Replies are set as text, never HTML (`replyLine`).
-- Only fonts under the root and the vendored house faces get `Access-Control-Allow-Origin` (`FONT_HEADERS` in `src/http-guard.js`); never widen it.
+- Only fonts under the root and the house faces get `Access-Control-Allow-Origin` (`FONT_HEADERS` in `src/http-guard.js`); never widen it.
 - The token in `server.json` goes only to a server that answered `tokenProof` (`src/http-guard.js`); the chrome's `connection` goes live only on such an answer, and `api` sends the token only while live (`src/browser/chrome.js`; `test/browser.test.js`, "a tab whose health check is answered without proof").
 - The state directory is owner-only on both platforms (`src/state-dir.js`); assert it through `test/helpers/private.js`.
 - `docs/THREAT-MODEL.md` owns the scope; no email address or personal contact detail belongs anywhere in this repository.

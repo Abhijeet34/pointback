@@ -1,6 +1,5 @@
-/* Halderworks colour roles, identical for every brand.
-   Load after one ramps/tokens/<brand>.tokens.css. Every colour role names a ramp step, so it
-   carries that step's floor from tools/ramps.py, measured against steps 1-5 of every ramp:
+/* Colour roles. Load after the ramps. Every colour role names a ramp step, so it carries
+   that step's contrast floor, measured against steps 1-5 of every ramp:
      step 8   3:1 on steps 1-3      a control boundary, a focus ring
      step 11  4.5:1 on steps 1-5    secondary text, state text
      step 12  13:1 on steps 1-5     primary text, on the gray
@@ -8,11 +7,7 @@
      9 / 10   carry <ramp>-on-solid at 4.5:1
    The three that name no step sit further from the text than step 1 does, so the floors still
    hold on them: the light surface is white, the dark rail is darker than gray-1, and the scrim
-   is never read on.
-   Colour only: tools/contrast.py certifies every block here. The sizes, text-size setting,
-   densities, touch floor, motion and the shared constants are ramps/scales.css. tools/export.py
-   reads both into exports/. The comment on each line is the role description the exports
-   carry. */
+   is never read on. Colour only: sizes, text size, densities and motion are the scales. */
 
 :root {
   /* ---- neutral ---- */
