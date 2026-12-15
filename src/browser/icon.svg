@@ -1,13 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <!-- The house pin, answered: the pin's one square corner is the point the reviewer made, its others rounded only enough to stay distinct from a circle at 16 px,, and the dot at
-       its centre the answer that came back. Drawn on a 16px grid on whole pixels; the dot keeps 3:1
-       against the pin in both schemes. The same geometry is inlined in chrome.html for the header. -->
-  <style>
-    .pin { fill: #282e38; }
-    @media (prefers-color-scheme: dark) {
-      .pin { fill: #eae8e0; }
-    }
-  </style>
-  <path class="pin" d="M2 14V6a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4z" />
-  <circle cx="8" cy="8" r="2" fill="#0087bc" />
+  <!-- The house pin a reviewer drops, its square corner the point, and cut through it a smaller pin
+       facing back: the answer sits in the place pointed at. Drawn on whole pixels of a 16px grid so the
+       tab icon stays crisp; the cut lets the tab strip show through, light or dark, and the blue keeps
+       3:1 against either. The same geometry is inlined in chrome.html. -->
+  <mask id="back">
+    <rect width="16" height="16" fill="#fff" />
+    <path d="M12 7.5A3.5 3.5 0 1 1 8.5 4L12 4Z" />
+  </mask>
+  <path d="M1 8A7 7 0 1 1 8 15L1 15Z" fill="#0087bc" mask="url(#back)" />
 </svg>

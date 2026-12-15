@@ -34,8 +34,7 @@ import { until } from "./helpers/wait.js";
 const HOSTILE = new URL("./fixtures/hostile-after-gesture.html", import.meta.url);
 const FOCUS_CALLS = new URL("./fixtures/focus-calls.html", import.meta.url);
 const UNLOAD_ROUNDS = 5;
-const UNLOADED_LINE =
-  "This page was unloaded so it cannot take the keyboard from your note. It comes back when you finish the note.";
+const UNLOADED_LINE = "Page hidden while you type. It comes back when you finish the note.";
 // Twenty keys at 60 ms a key, typed through the one-shot page's call 300 ms in; no `a` or `h`, which the
 // SDK acts on in a page that holds the keys.
 const WORD = "bcdefgijklmnopqrstuv";

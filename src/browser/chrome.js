@@ -18,6 +18,7 @@ const backButton = /** @type {HTMLButtonElement} */ (document.getElementById("ba
 const sendButton = /** @type {HTMLButtonElement} */ (document.getElementById("send"));
 const annotateSwitch = /** @type {HTMLInputElement} */ (document.getElementById("annotate"));
 const endButton = /** @type {HTMLButtonElement} */ (document.getElementById("end"));
+const endMore = /** @type {HTMLButtonElement} */ (document.getElementById("endMore"));
 const endDialog = /** @type {HTMLDialogElement} */ (document.getElementById("endDialog"));
 const endGo = document.getElementById("endGo");
 const endDiscard = /** @type {HTMLButtonElement} */ (document.getElementById("endDiscard"));
@@ -26,7 +27,9 @@ const changedLine = document.getElementById("changed");
 const changesBox = document.getElementById("changes");
 let changeAt = -1;
 const approveButton = /** @type {HTMLButtonElement} */ (document.getElementById("approve"));
-const tallyLine = document.getElementById("tally");
+const unsentLine = document.getElementById("unsent");
+const answersLine = document.getElementById("answers");
+const questionLink = /** @type {HTMLButtonElement} */ (document.getElementById("questionLink"));
 const approveReasonLine = document.getElementById("approveReason");
 const presencePill = document.getElementById("presence");
 const presenceText = document.getElementById("presenceText");
@@ -113,7 +116,6 @@ let problem = null;
 // Why the note in the card was not added, said on the card itself.
 let cardProblem = null;
 let marksDirty = true;
-let shownMarks = 0;
 // Named by the first proven health answer; a notice drawn before one says "the command".
 let appName = "the command";
 // The reviewer's unsent notes, as the server holds them: every change goes through it first.
@@ -125,6 +127,14 @@ let draftsHeard = 0;
 let shownNote = 0;
 let editingNote = null;
 let missingPins = new Set();
+/**
+ * Where the page last said each pin stands, by note number, in the page's own coordinates. A hint
+ * from the page under review: a page that lies can only misplace a note or a line on screen.
+ * @type {Map<number, { x: number, y: number, w: number, h: number }>}
+ */
+let pinsAt = new Map();
+/** @type {{ after?: number, x?: number, y?: number } | null} */
+let composeAt = null;
 // An input method's own Enter picks a candidate and its Escape drops one, so neither is the reviewer's
 // word on the note. WebKit ends the composition before it sends that key, which then carries only 229.
 const composes = (event) => event.isComposing || event.keyCode === 229;
@@ -517,7 +527,7 @@ function render() {
           ? ended
             ? "Review ended"
             : "Send to agent"
-          : `Send ${count} ${count === 1 ? "note" : "notes"} ${ended ? "anyway" : "to agent"}`;
+          : `Send ${unsentWords()}${ended ? " anyway" : ""}`;
   annotateSwitch.disabled = annotateRuledOut();
   // Offline, Add waits rather than failing: the words stay in the card, and so does the reason.
   cardAdd.disabled = offline;
@@ -529,24 +539,24 @@ function render() {
   renderReason();
   // Ending is a call to the review, so it waits for the connection as Send does.
   endButton.disabled = ended !== null || fileGone || offline;
+  endMore.disabled = endButton.disabled;
   // Approve is offered once there is something to pass and nothing unsent to contradict it.
   // Approve keeps its place beside Send while the review is open, and says what holds it shut.
   approveButton.hidden = ended !== null || fileGone;
-  // A verdict over an unsent note or an unanswered question would contradict them.
-  approveButton.disabled = offline || count > 0 || asking || sending !== null;
+  // A verdict over an unsent note, an unanswered question or a change still being made would
+  // contradict them.
+  approveButton.disabled = offline || count > 0 || asking || working || sending !== null;
+  setText(approveReasonLine, ended || fileGone ? "" : approveWaits(working));
+  setText(unsentLine, ended || count === 0 ? "" : `${unsentWords()} not sent`);
+  setText(answersLine, answerWords());
+  const questions = numbered((entry, sent) => sent && unanswered(entry));
+  questionLink.hidden = ended !== null || questions.length === 0;
   setText(
-    approveReasonLine,
-    ended || fileGone
-      ? ""
-      : count > 0
-        ? `Approve opens once ${count === 1 ? "the unsent note is" : "the unsent notes are"} sent or removed.`
-        : asking
-          ? "Approve opens once you answer your agent's question."
-          : "",
+    questionLink,
+    `${questions.length} ${questions.length === 1 ? "question" : "questions"} for you`,
   );
-  setText(tallyLine, ended ? "" : tally(count));
   // A failure the reviewer needs to see outlives the render that would otherwise write over it.
-  setText(
+  keyed(
     statusLine,
     problem
       ? problem
@@ -620,12 +630,16 @@ function renderMarks() {
   }
   const notes = allNotes();
   const refocus = focusedInMarks();
-  marks.replaceChildren(...notes.map(({ entry, sent }, index) => mark(entry, sent, index + 1)));
+  const built = notes.map(({ entry, sent }, index) => mark(entry, sent, index + 1));
+  // The note being written keeps its item, and its field the focus, through the rebuild.
+  const holder = card.closest("#marks > .composer");
+  if (holder) {
+    for (const li of [...marks.children]) if (li !== holder) li.remove();
+    marks.append(...built);
+  } else marks.replaceChildren(...built);
   refocus?.();
   if (shownNote > notes.length) shownNote = 0;
-  const shown = notes.length;
-  if (shown > shownMarks) marginBody.scrollTop = marginBody.scrollHeight;
-  shownMarks = shown;
+  levelNotes();
   const editor = /** @type {HTMLTextAreaElement | null} */ (marks.querySelector(".mark-edit-text"));
   if (editor && caret) {
     editor.focus();
@@ -645,7 +659,8 @@ function renderMarks() {
  */
 function focusedInMarks() {
   const button = document.activeElement?.closest("#marks button");
-  if (!button) return null;
+  // The card's own buttons stay where they are through any rebuild.
+  if (!button || card.contains(button)) return null;
   const li = /** @type {HTMLElement} */ (button.closest(".mark"));
   const { uid, id } = li.dataset;
   const index = [...marks.children].indexOf(li);
@@ -694,7 +709,7 @@ function revealNote(n) {
 
 /** A pin's way back to the margin: its note is brought into view and takes the focus. */
 function focusNote(n) {
-  const li = marks.children[n - 1];
+  const li = noteItem(n);
   if (!li) return;
   shownNote = n;
   markShown();
@@ -703,7 +718,195 @@ function focusNote(n) {
 }
 
 function markShown() {
-  [...marks.children].forEach((li, index) => li.classList.toggle("shown", index + 1 === shownNote));
+  for (const li of marks.querySelectorAll(":scope > .mark:not(.composer)")) {
+    li.classList.toggle("shown", Number(/** @type {HTMLElement} */ (li).dataset.n) === shownNote);
+    folded(li);
+  }
+  drawLeaders();
+}
+
+// Beside the page the margin is its proof's margin: each note hangs level with its pin. Under the
+// page, on a narrow window, it is a list again.
+const besideThePage = matchMedia("(min-width: 1024px)");
+const leaders = /** @type {SVGSVGElement} */ (
+  /** @type {unknown} */ (document.getElementById("leaders"))
+);
+const openLine = /** @type {SVGSVGElement} */ (
+  /** @type {unknown} */ (document.getElementById("openLine"))
+);
+const SVG = "http://www.w3.org/2000/svg";
+
+/** The page's top edge on screen, in the chrome's coordinates: a pin's y on the page plus this, less the page's scroll, is where it shows. */
+function pageOrigin() {
+  const box = frame.getBoundingClientRect();
+  return { left: box.left + frame.clientLeft, top: box.top + frame.clientTop, box };
+}
+
+/**
+ * Orders the notes by where their pins stand on the page, those with none after the rest in number
+ * order, and pushes each down to its pin's height or a gap below the note above. Only an order the
+ * page changed moves an item, never a scroll, so the focus and a half-typed edit stay put.
+ */
+function levelNotes() {
+  const items = /** @type {HTMLElement[]} */ ([...marks.querySelectorAll(":scope > .mark")]);
+  const gone = (li) => missingPins.has(Number(li.dataset.n));
+  const place = (li) => {
+    if (!li.classList.contains("composer")) return pinsAt.get(Number(li.dataset.n));
+    if (!composeAt) return undefined;
+    if (composeAt.after === undefined) return { x: composeAt.x, y: composeAt.y, w: 0, h: 0 };
+    // Just after its question, whatever stands level with the question's pin.
+    const question = pinsAt.get(composeAt.after);
+    return question && { ...question, x: question.x + 0.5 };
+  };
+  const order = [...items].sort((a, b) => {
+    const pa = place(a);
+    const pb = place(b);
+    if (gone(a) !== gone(b)) return gone(a) ? 1 : -1;
+    if (pa && pb) return pa.y - pb.y || pa.x - pb.x || Number(a.dataset.n) - Number(b.dataset.n);
+    if (pa || pb) return pa ? -1 : 1;
+    return Number(a.dataset.n) - Number(b.dataset.n);
+  });
+  if (order.some((li, i) => li !== items[i])) {
+    // The item being written in stays where it is, so its field keeps the focus; the rest move round it.
+    const fixed = /** @type {HTMLElement | null} */ (card.closest("#marks > li"));
+    const refocus = focusedInMarks();
+    const at = order.indexOf(fixed);
+    if (at === -1) marks.append(...order);
+    else {
+      for (const li of order.slice(0, at)) marks.insertBefore(li, fixed);
+      marks.append(...order.slice(at + 1));
+    }
+    refocus?.();
+  }
+  // Notes whose element left the page follow the rest under one heading, which a screen reader
+  // does not need: each of them says so on its own line.
+  const firstGone = order.find(gone);
+  let head = /** @type {HTMLElement | null} */ (marks.querySelector(":scope > .missing-head"));
+  if (!firstGone) head?.remove();
+  else if (head?.nextElementSibling !== firstGone) {
+    head ??= Object.assign(document.createElement("li"), {
+      className: "missing-head",
+      textContent: "No longer on the page",
+    });
+    head.setAttribute("aria-hidden", "true");
+    marks.insertBefore(head, firstGone);
+  }
+  const level = besideThePage.matches;
+  marks.classList.toggle("level", level);
+  if (!level) {
+    for (const li of order) li.style.marginTop = "";
+    marks.style.paddingBottom = "";
+    drawLeaders();
+    return;
+  }
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const gap = 0.875 * rem;
+  // A note's number is level with its pin when the margin is scrolled as far as the page is, so
+  // both are measured in the margin's own content, from boxes on screen.
+  const body = marginBody.getBoundingClientRect().top - marginBody.scrollTop;
+  const shift = pageOrigin().top - body;
+  for (const li of order) li.style.marginTop = "0px";
+  for (const [i, li] of order.entries()) {
+    const pin = place(li);
+    const top = li.getBoundingClientRect().top;
+    // The item being written in has no number yet: its top stands level with the place pointed at.
+    const number = li.querySelector(".mark-number")?.getBoundingClientRect() ?? { top, height: 0 };
+    const inset = number.top + number.height / 2 - top;
+    const want = pin ? pin.y + pin.h / 2 + shift - inset - (top - body) : -Infinity;
+    li.style.marginTop = `${Math.max(i === 0 ? 0 : gap, want)}px`;
+  }
+  // Room to scroll the last note as far up as its pin can go.
+  marks.style.paddingBottom = `${marginBody.clientHeight}px`;
+  followPage();
+}
+
+/** The margin scrolls as far as the page does, so every note stays level with its pin. */
+function followPage() {
+  if (!besideThePage.matches || !lastScroll || !Number.isFinite(lastScroll.y)) return drawLeaders();
+  marginBody.scrollTop = lastScroll.y;
+  drawLeaders();
+}
+
+let drawing = false;
+/** Redrawn from the boxes on screen, at most once a frame. */
+function drawLeaders() {
+  if (drawing) return;
+  drawing = true;
+  requestAnimationFrame(() => {
+    drawing = false;
+    drawLeadersNow();
+  });
+}
+
+/**
+ * Each note's line runs inside the gutter between the page and the margin, from its pin's height to
+ * its number's, bending in a lane of its own: a lower pin takes a lane further from the margin, so no
+ * two lines cross. The open note's line alone crosses the page, from the pin itself.
+ */
+function drawLeadersNow() {
+  leaders.replaceChildren();
+  openLine.replaceChildren();
+  const level = besideThePage.matches && !strayed;
+  leaders.toggleAttribute("hidden", !level);
+  openLine.toggleAttribute("hidden", !level);
+  if (!level) return;
+  const page = pageOrigin();
+  const gutter = leaders.getBoundingClientRect();
+  const scrollY = lastScroll && Number.isFinite(lastScroll.y) ? lastScroll.y : 0;
+  const scrollX = lastScroll && Number.isFinite(lastScroll.x) ? lastScroll.x : 0;
+  const lines = [];
+  for (const li of /** @type {HTMLElement[]} */ ([...marks.children])) {
+    const pin = pinsAt.get(Number(li.dataset.n));
+    if (!pin) continue;
+    const pinY = page.top + pin.y + pin.h / 2 - scrollY;
+    const number = li.querySelector(".mark-number").getBoundingClientRect();
+    const noteY = number.top + number.height / 2;
+    const seen = (y, box) => y >= box.top && y <= box.bottom;
+    if (!seen(pinY, page.box) || !seen(noteY, marginBody.getBoundingClientRect())) continue;
+    lines.push({ n: Number(li.dataset.n), pin, pinY, noteY });
+  }
+  lines.sort((a, b) => a.pinY - b.pinY);
+  const width = gutter.width;
+  for (const [i, line] of lines.entries()) {
+    const lane = width - ((i + 1) * width) / (lines.length + 1);
+    const y1 = line.pinY - gutter.top;
+    const y2 = line.noteY - gutter.top;
+    const path = document.createElementNS(SVG, "path");
+    // From the page's own edge, across the mount's inset, so the line leaves the frame it points into.
+    const edge = page.box.right - gutter.left;
+    path.setAttribute("d", `M${edge} ${y1}H${lane}V${y2}H${width}`);
+    path.dataset.n = String(line.n);
+    if (line.n === shownNote) {
+      path.classList.add("open");
+      const across = document.createElementNS(SVG, "path");
+      const box = openLine.getBoundingClientRect();
+      const x0 = page.left + line.pin.x + line.pin.w - scrollX - box.left;
+      across.setAttribute("d", `M${x0} ${line.pinY - box.top}H${gutter.left - box.left}`);
+      across.dataset.n = String(line.n);
+      openLine.append(across);
+    }
+    leaders.append(path);
+  }
+}
+
+besideThePage.addEventListener("change", seatCard);
+addEventListener("resize", levelNotes);
+marginBody.addEventListener("scroll", drawLeaders, { passive: true });
+
+/** A note's item in the margin, found by its number: the margin orders notes by the page. */
+function noteItem(n) {
+  return /** @type {HTMLElement | null} */ (marks.querySelector(`:scope > [data-n="${n}"]`));
+}
+
+/**
+ * A finished note folds to its head and one line of its reply, so the margin reads as what is
+ * still open; showing it, from its head or its pin, opens it whole, as Word's resolved comments do.
+ */
+function folded(li) {
+  const finished = li.dataset.state === "done" || li.dataset.state === "declined";
+  const target = /** @type {HTMLElement} */ (li.querySelector(".mark-target"));
+  if (finished) target.setAttribute("aria-expanded", String(li.classList.contains("shown")));
+  else target.removeAttribute("aria-expanded");
 }
 
 function notesChanged() {
@@ -725,6 +928,26 @@ function tellOutside(outside = []) {
 /** A live region announces every write, so an unchanged status is left alone. */
 function setText(element, text) {
   if (element.textContent !== text) element.textContent = text;
+}
+
+// The keys the status line names, each as the key cap it is, so the eye finds them in the sentence.
+const KEYS = /⌘Enter|Ctrl\+Enter|\b(?:Tab|Enter)\b|\b[HA]\b(?= (?:jumps|turns))|(?<=press )A\b/g;
+
+/** Text, as setText sets it, with every key it names set as a key cap. */
+function keyed(element, text) {
+  if (element.textContent === text) return;
+  const parts = [];
+  let from = 0;
+  for (const found of text.matchAll(KEYS)) {
+    parts.push(text.slice(from, found.index));
+    const cap = document.createElement("kbd");
+    cap.className = "hw-kbd";
+    cap.textContent = found[0];
+    parts.push(cap);
+    from = found.index + found[0].length;
+  }
+  parts.push(text.slice(from));
+  element.replaceChildren(...parts);
 }
 
 function renderPresence() {
@@ -847,7 +1070,7 @@ function renderCover() {
       coverText,
       fileGone
         ? "The file was moved or deleted, so there is no page to show."
-        : "This page was unloaded so it cannot take the keyboard from your note. It comes back when you finish the note.",
+        : "Page hidden while you type. It comes back when you finish the note.",
     );
     // The line sits in the half of the page's view the open card is not in; a narrow view has no room
     // beside it.
@@ -874,6 +1097,7 @@ function mark(entry, sent, n) {
   li.dataset.state = noteState(entry, sent);
   // A question the reviewer has not answered is the one note waiting on them.
   li.toggleAttribute("data-open", sent && unanswered(entry));
+  li.dataset.n = String(n);
   if (sent) li.dataset.uid = String(entry.uid);
   else li.dataset.id = entry.id;
   // The number and what the note points at are one button: pressing it shows the place on the page.
@@ -905,6 +1129,7 @@ function mark(entry, sent, n) {
   if (missingPins.has(n)) li.append(missingLine());
   li.append(edited ? editor(n) : noteText(entry));
   if (entry.reply) li.append(replyLine(entry));
+  folded(li);
   if (!sent && !edited) {
     const edit = document.createElement("button");
     edit.type = "button";
@@ -942,9 +1167,9 @@ function noteText(entry) {
 }
 
 function showMissing() {
-  [...marks.children].forEach((li, index) => {
+  marks.querySelectorAll(":scope > .mark:not(.composer)").forEach((li) => {
     const line = li.querySelector(".mark-missing");
-    const missing = missingPins.has(index + 1);
+    const missing = missingPins.has(Number(/** @type {HTMLElement} */ (li).dataset.n));
     if (missing && !line) li.querySelector(".mark-head").after(missingLine());
     else if (!missing && line) line.remove();
   });
@@ -1041,7 +1266,7 @@ function replyLine(entry) {
   label.textContent = REPLY_LABELS[entry.reply.status] ?? entry.reply.status;
   line.append(label);
   if (entry.reply.message) line.append(` ${entry.reply.message}`);
-  if (unanswered(entry)) {
+  if (unanswered(entry) && composing?.note.answers !== entry.uid) {
     const answer = document.createElement("button");
     answer.type = "button";
     answer.className = "hw-btn hw-btn--sm mark-answer";
@@ -1239,14 +1464,60 @@ function openCompose(note, label, outline, rects, from) {
   cardAdd.textContent = answer ? "Add answer" : "Add note";
   cardText.value = "";
   card.hidden = false;
+  composeAt = composeSpot(note, rects);
+  // The question being answered gives up its Answer button to the field under it.
+  marksDirty = true;
+  seatCard();
   placeCard(rects);
   render();
   intoNote(cardText);
 }
 
+/**
+ * Where a note being written stands among the others: level with what was pointed at, or for an
+ * answer, under the question it answers. In the page's coordinates, as the pins' are.
+ */
+function composeSpot(note, rects) {
+  if (note.answers !== undefined) {
+    const question = allNotes().findIndex(({ entry }) => entry.uid === note.answers) + 1;
+    return { after: question };
+  }
+  const span = spanOf(rects);
+  const scroll = lastScroll && Number.isFinite(lastScroll.y) ? lastScroll.y : 0;
+  return { y: span.top + scroll, x: span.left };
+}
+
+/**
+ * Beside the page, the card is written in the margin, in an item of its own among the notes; under
+ * it, it floats over the page by its target. Moving a field takes its focus, so the card moves only
+ * as it opens, closes or the window crosses the width that decides it, and then takes the focus
+ * back the one way a note may.
+ */
+function seatCard() {
+  const inMargin = besideThePage.matches && !card.hidden;
+  const holder = card.closest("#marks > .composer");
+  if (inMargin === Boolean(holder)) return levelNotes();
+  const typing = document.activeElement === cardText;
+  if (inMargin) {
+    const item = document.createElement("li");
+    item.className = "mark composer";
+    item.append(card);
+    marks.append(item);
+  } else {
+    frame.parentElement.append(card);
+    holder?.remove();
+  }
+  card.classList.toggle("in-margin", inMargin);
+  levelNotes();
+  if (typing) intoNote(cardText);
+}
+
 function closeCompose(refocus) {
   if (card.hidden) return;
   card.hidden = true;
+  composeAt = null;
+  marksDirty = true;
+  seatCard();
   const from = composing?.from;
   // The page the note was on is out, and `renderCover` loads one in its place.
   if (composing && !from && !fileGone && (unloaded || deferredReload))
@@ -1287,6 +1558,11 @@ let placedFor = null;
  */
 function placeCard(rects) {
   placedFor = rects;
+  if (card.classList.contains("in-margin")) {
+    card.style.top = "";
+    card.style.left = "";
+    return;
+  }
   const mount = frame.parentElement;
   const bounds = mount.getBoundingClientRect();
   // The page's own coordinates start inside the frame's border.
@@ -1379,9 +1655,7 @@ window.addEventListener("message", (event) => {
     changesBox.hidden = shownChanged === 0;
     setText(
       changedLine,
-      shownChanged === 0
-        ? ""
-        : `${shownChanged === 1 ? "1 change" : `${shownChanged} changes`} since you sent, marked at the left edge.`,
+      shownChanged === 0 ? "" : `${shownChanged === 1 ? "1 change" : `${shownChanged} changes`}`,
     );
     document.body.dataset.revision = String(shownRevision);
     delete document.body.dataset.page;
@@ -1417,8 +1691,40 @@ window.addEventListener("message", (event) => {
     // not be able to take the focus or a half-typed edit out of the margin by doing so.
     missingPins = new Set(data.missing.filter(Number.isInteger));
     showMissing();
+    levelNotes();
+  } else if (data.type === "pins-at" && Array.isArray(data.at)) {
+    const known = allNotes().length;
+    pinsAt = new Map(
+      data.at
+        .filter(
+          (box) =>
+            Array.isArray(box) &&
+            box.length === 5 &&
+            Number.isInteger(box[0]) &&
+            box[0] >= 1 &&
+            box[0] <= known &&
+            box.slice(1).every(Number.isFinite),
+        )
+        .map(([n, x, y, w, h]) => [n, { x, y, w, h }]),
+    );
+    levelNotes();
+  } else if (
+    data.type === "change-at" &&
+    Number.isFinite(data.top) &&
+    Number.isFinite(data.bottom)
+  ) {
+    // The note whose pin stands on the changed block is the one that asked for the change: shown,
+    // not revealed, since the page has already scrolled to the change.
+    const cause = [...pinsAt]
+      .filter(([, pin]) => pin.y + pin.h >= data.top && pin.y <= data.bottom)
+      .sort(([, a], [, b]) => a.y - b.y)[0];
+    if (cause) {
+      shownNote = cause[0];
+      markShown();
+    }
   } else if (data.type === "scroll") {
     lastScroll = { x: data.x, y: data.y, selector: data.selector, text: data.text, top: data.top };
+    followPage();
     // Published for the same reason as ready, revision and annotate: the reviewer's place is
     // what a reload restores, and it arrives from another frame's event loop. Anything acting
     // on it - a reload, a test - would otherwise be guessing that the report had landed.
@@ -1437,7 +1743,7 @@ annotateSwitch.addEventListener("click", () => {
 });
 
 function pageLoaded() {
-  // about:blank loading in the page's place is the chrome's own doing, not a stray.
+  // A load of the page under way as it was unloaded for a note is no stray.
   if (!shownUrl || unloaded) return;
   const first = firstLoad;
   firstLoad = false;
@@ -1461,20 +1767,79 @@ takeOverButton.addEventListener("click", () => {
 });
 
 /** What is still open, as counts the reviewer can act on: questions first, then unsent, with the agent, done. */
-function tally(count) {
-  const questions = chat.filter((entry) => unanswered(entry)).length;
-  const waiting = chat.filter((entry) => !entry.reply).length;
-  const settled = chat.filter((entry) => entry.reply && entry.reply.status !== "question").length;
-  return [
-    [questions, "question", "questions"],
-    [count, "unsent", "unsent"],
-    [waiting, "with your agent", "with your agent"],
-    [settled, "answered", "answered"],
-  ]
+/** The numbers of the notes, in the margin's order, that meet a test. */
+function numbered(test) {
+  return allNotes().flatMap(({ entry, sent }, index) => (test(entry, sent) ? [index + 1] : []));
+}
+
+/**
+ * "2 notes, 1 answer": each count that is not zero, named for its number.
+ * @param {[number, string, string][]} counts
+ */
+function counted(counts) {
+  return counts
     .filter(([n]) => n > 0)
     .map(([n, one, many]) => `${n} ${n === 1 ? one : many}`)
     .join(", ");
 }
+
+/** What Send sends, the reviewer's answers to questions counted apart. */
+function unsentWords() {
+  const answers = pending.filter((entry) => entry.answers !== undefined).length;
+  const notes = pending.length - answers;
+  return counted([
+    [notes, "note", "notes"],
+    [answers, "answer", "answers"],
+  ]);
+}
+
+/** How the agent has answered so far, and what it still holds. */
+function answerWords() {
+  const by = (status) => chat.filter((entry) => entry.reply?.status === status).length;
+  return counted([
+    [chat.filter((entry) => !entry.reply).length, "with your agent", "with your agent"],
+    [by("done"), "done", "done"],
+    [by("declined"), "declined", "declined"],
+    [by("question"), "question", "questions"],
+  ]);
+}
+
+/** Every reason Approve waits, in one sentence, naming the notes it waits on. */
+function approveWaits(working) {
+  const list = (ns) =>
+    `${ns.length === 1 ? "note" : "notes"} ${ns.slice(0, -1).join(", ")}${ns.length > 1 ? " and " : ""}${ns.at(-1)}`;
+  const questions = numbered((entry, sent) => sent && unanswered(entry));
+  const unsent = numbered((_, sent) => !sent);
+  const yours = [
+    ...(questions.length ? [`answer ${list(questions)}`] : []),
+    ...(unsent.length ? [`send or remove ${list(unsent)}`] : []),
+  ];
+  const waits = [
+    ...(working ? ["your agent finishes"] : []),
+    ...(yours.length ? [`you ${yours.join(" and ")}`] : []),
+  ];
+  return waits.length ? `Approve opens once ${waits.join(", and ")}.` : "";
+}
+
+// On a phone Aa is the bar's ⋯, which holds End review too, so its name says so.
+const textSizeButton = document.getElementById("textSizeButton");
+const narrow = matchMedia("(max-width: 599px)");
+const nameMore = () =>
+  textSizeButton.setAttribute(
+    "aria-label",
+    narrow.matches ? "More: text size, end review" : "Text size",
+  );
+narrow.addEventListener("change", nameMore);
+nameMore();
+endMore.addEventListener("click", () => {
+  document.getElementById("textSizePanel").hidePopover();
+  endButton.click();
+});
+
+questionLink.addEventListener("click", () => {
+  const [first] = numbered((entry, sent) => sent && unanswered(entry));
+  if (first) focusNote(first);
+});
 
 for (const [id, step] of /** @type {[string, number][]} */ ([
   ["changePrev", -1],
@@ -1484,7 +1849,7 @@ for (const [id, step] of /** @type {[string, number][]} */ ([
     changeAt = changeAt === -1 && step === -1 ? shownChanged - 1 : changeAt + step;
     changeAt = ((changeAt % shownChanged) + shownChanged) % shownChanged;
     post({ type: "change", i: changeAt });
-    setText(changedLine, `Change ${changeAt + 1} of ${shownChanged}, marked at the left edge.`);
+    setText(changedLine, `Change ${changeAt + 1} of ${shownChanged}`);
   });
 }
 
@@ -1519,7 +1884,8 @@ endButton.addEventListener("click", () => {
   endDiscard.hidden = count === 0;
   // A verdict over notes still unsent would contradict them, so it is offered only with none left.
   endApprove.hidden = count > 0 || chat.some((entry) => unanswered(entry));
-  endGo.classList.toggle("hw-btn--accent", count > 0);
+  // A decision is ink, as Send is; the accent is for writing a note.
+  endGo.classList.toggle("hw-btn--primary", count > 0);
   endDialog.showModal();
 });
 

@@ -115,6 +115,7 @@
       .pin[data-state="declined"] { background: var(--hw-gray-9); color: var(--hw-on-solid); }
       .pin[data-active] { box-shadow: 0 0 0 2px var(--halo), 0 0 0 5px var(--hw-accent); }
       .change { position: absolute; width: 4px; border-radius: 0; background: var(--hw-insert); pointer-events: none; }
+      .change.current { width: 6px; box-shadow: 0 0 0 2px var(--halo); }
       .pin:focus-visible { outline: 2px solid var(--hw-focus); outline-offset: 2px; box-shadow: 0 0 0 6px var(--halo); }`,
   );
   const pinLayer = /** @type {HTMLElement} */ (pinRoot.querySelector(".pins"));
@@ -127,6 +128,7 @@
   let pins = [];
   let activePin = 0;
   let missingSent = "";
+  let pinsAtSent = "";
 
   // The parent is the review's wrapper frame, which relays this to the chrome stamped with whether the
   // reviewer's own gesture is live. This page's own origin is opaque, but its address is not.
@@ -825,6 +827,11 @@
   function revealChange(i) {
     const change = changes[((i % changes.length) + changes.length) % changes.length];
     if (!change) return;
+    for (const { bar } of changes) bar.classList.toggle("current", bar === change.bar);
+    // Where the block stands on the page, so the chrome can open the note whose pin is on it.
+    const origin = pinHost.getBoundingClientRect();
+    const box = change.element.getBoundingClientRect();
+    send({ type: "change-at", top: box.top - origin.top, bottom: box.bottom - origin.top });
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     // A block that holds others can be taller than the window, and its own words anywhere in it.
     (change.own ? change.bar : change.element).scrollIntoView({
@@ -1301,6 +1308,19 @@
     if (report !== missingSent) {
       missingSent = report;
       send({ type: "placed", missing });
+    }
+    // Where each pin stands on the page, so the chrome can hang its note level with it. Boxes, in
+    // the page's own coordinates, never a word of the note: the chrome holds the words.
+    const at = pins
+      .filter((pin) => !pin.button.hidden)
+      .map((pin) => {
+        const box = pin.button.getBoundingClientRect();
+        return [pin.n, box.left - origin.left, box.top - origin.top, box.width, box.height];
+      });
+    const where = JSON.stringify(at);
+    if (where !== pinsAtSent) {
+      pinsAtSent = where;
+      send({ type: "pins-at", at });
     }
   }
 

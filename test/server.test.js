@@ -175,7 +175,8 @@ test("the chrome page names a tab icon, and both forms of it are served as image
   const svg = await fetch(`${base}/icon.svg`);
   assert.equal(svg.status, 200);
   assert.equal(svg.headers.get("content-type"), "image/svg+xml");
-  assert.match(await svg.text(), /prefers-color-scheme: dark/, "the icon follows the tab strip");
+  // Its number is cut through rather than painted, so the tab strip shows in it, light or dark.
+  assert.match(await svg.text(), /<mask /, "the icon follows the tab strip");
   const png = await fetch(`${base}/icon-32.png`);
   assert.equal(png.status, 200);
   assert.equal(png.headers.get("content-type"), "image/png");

@@ -3,8 +3,8 @@
    rem, so the house text-size setting on <html> grows the whole chrome. One accent means the
    annotation channel and nothing else. */
 
-/* The two house faces the chrome sets, served by the daemon itself: the review makes no request off
-   loopback. The descriptors are the house's own fonts/fonts.css; Literata is for markdown.css. */
+/* The three house faces the chrome sets, served by the daemon itself: the review makes no request off
+   loopback. The descriptors are the house's own fonts/fonts.css. */
 @font-face {
   font-family: "Archivo";
   font-style: normal;
@@ -12,6 +12,13 @@
   font-weight: 100 900;
   font-stretch: 62% 125%;
   src: url("/house/fonts/archivo/archivo-latin-wdth-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Literata";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url("/house/fonts/literata/literata-latin-opsz-normal.woff2") format("woff2");
 }
 @font-face {
   font-family: "IBM Plex Mono";
@@ -51,11 +58,12 @@ html {
 
 body {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-columns: minmax(0, 1fr) var(--hw-panel-w);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) 2.5rem var(--hw-panel-w);
   grid-template-areas:
-    "bar bar"
-    "mount margin";
+    "bar bar bar"
+    "mount gutter margin"
+    "foot foot foot";
   background: var(--hw-bg);
   color: var(--hw-text);
   font: var(--hw-text-md) / var(--hw-leading) var(--hw-font-sans);
@@ -98,12 +106,8 @@ body {
 }
 
 .brand-mark .pin {
-  fill: var(--hw-text);
-}
-
-/* The house's mid accent, the one step that keeps 3:1 against the ink pin in both schemes. */
-.brand-mark .dot {
-  fill: var(--hw-focus);
+  /* The accent's text step, which keeps 3:1 against the bar in both schemes, as the tab icon's blue does. */
+  fill: var(--hw-accent-text);
 }
 
 .bar-name {
@@ -119,7 +123,7 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--hw-text-muted);
+  color: var(--hw-text);
   font-family: var(--hw-font-mono);
 }
 
@@ -153,6 +157,15 @@ body {
     top: var(--hw-row-h);
     right: var(--hw-gutter-sm);
   }
+}
+
+.narrow-only {
+  display: none;
+}
+
+.end-more {
+  width: 100%;
+  margin-top: var(--hw-space-8);
 }
 
 /* The house switch has no disabled track: an ended review's switch must stop reading as live. */
@@ -234,6 +247,36 @@ body {
   z-index: var(--hw-z-dropdown);
 }
 
+/* Beside the page the card is written in the margin, an item among the notes, ruled in the accent
+   as the open note is. */
+.composer {
+  padding: var(--hw-space-12) var(--hw-space-16);
+  box-shadow: inset 0.1875rem 0 0 var(--hw-accent);
+  background: var(--hw-surface);
+}
+
+.card.in-margin {
+  position: static;
+  width: auto;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+/* While a note is written the other notes step back; they still answer a press. */
+.marks:has(> .composer) > .mark:not(.composer) {
+  opacity: 0.7;
+}
+
+.card-hidden {
+  margin: 0;
+  color: var(--hw-text-muted);
+  font-size: var(--hw-text-xs);
+  text-wrap: pretty;
+}
+
 .card-target {
   margin: 0;
   font-size: var(--hw-text-xs);
@@ -261,6 +304,40 @@ body {
   justify-content: flex-end;
 }
 
+/* The gutter between the page and its margin, where each pin's line bends to its note in a lane of
+   its own. */
+.leaders {
+  grid-area: gutter;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  background: var(--hw-bg-subtle);
+  pointer-events: none;
+}
+
+.leaders path,
+.open-line path {
+  fill: none;
+  stroke: var(--hw-line-strong);
+  stroke-width: var(--hw-border-w);
+}
+
+.leaders path.open,
+.open-line path {
+  stroke: var(--hw-accent);
+  stroke-width: 2px;
+}
+
+/* The open note's line alone crosses the page, over the frame and under every control of the chrome. */
+.open-line {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
 /* The notes column is the proof's margin. Everything but Send scrolls, so Send never leaves it. */
 .margin {
   grid-area: margin;
@@ -268,13 +345,16 @@ body {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border-left: var(--hw-border-w) solid var(--hw-line);
+  /* One ground with the page's mount: the proof is the only sheet, the margin is what sits beside it. */
+  background: var(--hw-bg-subtle);
 }
 
 .margin-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Whatever is scrolled to lands below the note head that sticks over the top. */
+  scroll-padding-top: var(--hw-control-h-sm);
 }
 
 .margin-status {
@@ -290,41 +370,6 @@ body {
   padding-bottom: 0;
 }
 
-/* About the page rather than the notes: what the agent changed since the last send, and a way
-   to step through it, since a long page hides most of its marks below the fold. */
-.changes {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--hw-space-8);
-  padding-right: var(--hw-space-16);
-}
-
-.changes[hidden] {
-  display: none;
-}
-
-/* Ink, keyed by a swatch of the bar it explains: green alone already means done and approved here. */
-.margin-changed {
-  flex: 1 1 12rem;
-  padding-top: 0;
-}
-
-.margin-changed::before {
-  content: "";
-  display: inline-block;
-  width: 0.25rem;
-  height: 0.9em;
-  margin-right: var(--hw-space-8);
-  background: var(--hw-insert);
-  vertical-align: -0.1em;
-}
-
-.changes-step {
-  display: inline-flex;
-  gap: var(--hw-space-4);
-}
-
 /* With nothing to say the line goes, and the notes keep the space it gave them. */
 .margin-status:empty {
   display: none;
@@ -334,29 +379,59 @@ body {
   padding-top: var(--hw-space-12);
 }
 
+/* An editor's column, not a stack of cards: notes ruled apart, each number hung in a gutter so the
+   numbers line up as the pins' index. */
 .marks {
+  --gutter: calc(var(--hw-space-16) + 1.6rem + var(--hw-space-8));
   display: grid;
-  gap: var(--hw-space-8);
   margin: 0;
-  padding: 0 var(--hw-space-16) var(--hw-space-16);
+  padding: 0 0 var(--hw-space-16);
   list-style: none;
 }
 
 .mark {
   max-width: none;
+  padding: var(--hw-space-12) var(--hw-space-16) var(--hw-space-12) var(--gutter);
+  border: 0;
+  border-top: var(--hw-border-w) solid var(--hw-line);
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Hung level with their pins, notes stand apart, so each is ruled whole. */
+.marks.level .mark {
+  border-bottom: var(--hw-border-w) solid var(--hw-line);
+}
+
+.mark:last-child {
+  border-bottom: var(--hw-border-w) solid var(--hw-line);
+}
+
+/* The note waiting on the reviewer, ruled in the house warning role, so it outranks every settled one. */
+.mark[data-open] {
+  box-shadow: inset 0.1875rem 0 0 var(--hw-warning);
 }
 
 /* The note last shown on the page, from here or from its pin, is the one the eye returns to. */
 .mark.shown {
-  border-color: var(--hw-accent-line);
-  background: var(--hw-accent-fill);
+  box-shadow: inset 0.1875rem 0 0 var(--hw-accent);
+  background: var(--hw-surface);
 }
 
+/* A note taller than the margin keeps its number in view while it scrolls: the number is its pin. */
 .mark-head {
   display: flex;
   align-items: center;
   gap: var(--hw-space-4);
   min-width: 0;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--hw-bg-subtle);
+}
+
+.mark.shown .mark-head {
+  background: var(--hw-surface);
 }
 
 /* The number and target are one button that leads to the place on the page. */
@@ -398,17 +473,13 @@ body {
    three-digit number spills out of, so it keeps the circle's height and is as wide as its number
    needs, with the house's smallest space either side. */
 .mark-number {
+  flex: none;
+  margin-left: calc(var(--hw-space-16) - var(--gutter));
   /* Override until the house pin gains a three-digit rule (house-pin-three-digit-rule); then remove. */
   width: auto;
   aspect-ratio: 1;
   padding-inline: var(--hw-space-4);
   font-variant-numeric: tabular-nums;
-}
-
-/* The note waiting on the reviewer, in the house warning roles, so it outranks every settled one. */
-.mark[data-open] {
-  border-color: var(--hw-warning-line);
-  background: var(--hw-warning-fill);
 }
 
 .mark[data-state="queued"] .mark-number {
@@ -436,6 +507,13 @@ body {
   color: var(--hw-gray-on-solid);
 }
 
+.missing-head {
+  padding: var(--hw-space-16) var(--hw-space-16) var(--hw-space-4);
+  color: var(--hw-text-muted);
+  font-size: var(--hw-text-xs);
+  font-weight: 560;
+}
+
 .mark-missing {
   margin: 0;
   color: var(--hw-warning);
@@ -447,8 +525,13 @@ body {
   gap: var(--hw-space-8);
 }
 
+/* The reviewer's words and the agent's are read, so they take the house reading face; everything
+   about a note, its number, place and controls, stays in the interface face. */
 .mark-note {
   margin: 0;
+  font-family: var(--hw-font-read);
+  font-size: var(--hw-text-md);
+  line-height: var(--hw-leading);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -459,11 +542,14 @@ body {
   padding-left: var(--hw-space-8);
   border-left: var(--hw-border-w) solid var(--hw-line-strong);
   color: var(--hw-text-muted);
+  font-family: var(--hw-font-read);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .mark-reply-label {
+  font-family: var(--hw-font-sans);
+  font-size: var(--hw-text-sm);
   font-weight: 650;
   color: var(--hw-text);
 }
@@ -476,36 +562,116 @@ body {
   color: var(--hw-warning);
 }
 
+/* A finished note folds until it is shown: its head, and its reply on one line. */
+.mark:is([data-state="done"], [data-state="declined"]):not(.shown) .mark-note {
+  display: none;
+}
+
+.mark:is([data-state="done"], [data-state="declined"]):not(.shown) .mark-reply {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .mark-answer {
   display: flex;
   margin-top: var(--hw-space-8);
 }
 
-.send {
-  flex: none;
-  padding: var(--hw-space-12) var(--hw-space-16) var(--hw-space-16);
-  border-top: var(--hw-border-w) solid var(--hw-line);
-}
-
-/* The decision lives here: Send for another round, Approve to pass the page. */
-.send-row {
-  display: flex;
-  gap: var(--hw-space-8);
-}
-
-.send-button {
-  flex: 1;
-}
-
-/* What is still open, as a ledger: counts in tabular figures, each named. */
-.tally {
-  margin: 0 0 var(--hw-space-8);
-  color: var(--hw-text-muted);
-  font-size: var(--hw-text-sm);
+/* The margin's head is its ledger: what is still unsent, then how the agent answered. */
+.margin-head {
+  padding: var(--hw-space-12) var(--hw-space-16) 0;
   font-variant-numeric: tabular-nums;
 }
 
-.tally:empty {
+.margin-head p {
+  margin: 0;
+}
+
+.margin-unsent {
+  color: var(--hw-text);
+  font-size: var(--hw-text-sm);
+  font-weight: 560;
+}
+
+.margin-answers {
+  color: var(--hw-text-muted);
+  font-size: var(--hw-text-xs);
+}
+
+.margin-head p:empty {
+  display: none;
+}
+
+/* One row under the page and the margin both: the page's changes at the left, about the page;
+   the decision at the right, about the review. */
+.foot {
+  grid-area: foot;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hw-space-8) var(--hw-space-16);
+  padding: var(--hw-space-8) var(--hw-gutter-sm);
+  border-top: var(--hw-border-w) solid var(--hw-line);
+  font-size: var(--hw-text-sm);
+}
+
+/* What the agent changed since the last send, and a way to step through it, since a long page
+   hides most of its marks below the fold. */
+.changes {
+  display: flex;
+  align-items: center;
+  gap: var(--hw-space-8);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keyed by a swatch of the bar it explains: green alone already means done and approved here. */
+.foot-changed {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.foot-changed::before {
+  content: "";
+  display: inline-block;
+  width: 0.25rem;
+  height: 0.9em;
+  margin-right: var(--hw-space-8);
+  background: var(--hw-insert);
+  vertical-align: -0.1em;
+}
+
+.changes-step {
+  display: inline-flex;
+  gap: var(--hw-space-4);
+}
+
+/* The one thing the agent waits on the reviewer for, in the question's own colour. */
+.foot-question {
+  color: var(--hw-warning);
+  font-weight: 560;
+}
+
+/* The decision: why Approve waits, Approve to pass the page, Send for another round. */
+.send {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--hw-space-8) var(--hw-space-12);
+}
+
+.approve-reason {
+  flex: 0 1 24rem;
+  margin: 0;
+  color: var(--hw-text-muted);
+  font-size: var(--hw-text-xs);
+  text-align: end;
+  text-wrap: pretty;
+}
+
+.approve-reason:empty {
   display: none;
 }
 
@@ -609,11 +775,17 @@ body {
 @media (max-width: 1023px) {
   body {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) minmax(calc(var(--hw-row-h) * 4), 34vh);
+    grid-template-rows: auto minmax(0, 1fr) minmax(calc(var(--hw-row-h) * 4), 34vh) auto;
     grid-template-areas:
       "bar"
       "mount"
-      "margin";
+      "margin"
+      "foot";
+  }
+
+  .leaders,
+  .open-line {
+    display: none;
   }
 
   .mount {
@@ -629,8 +801,8 @@ body {
     padding-block: var(--hw-space-8);
   }
 
-  .send {
-    padding: var(--hw-space-8) var(--hw-space-16);
+  .foot {
+    padding-inline: var(--hw-space-16);
   }
 }
 
@@ -647,7 +819,21 @@ body {
     column-gap: var(--hw-space-8);
   }
 
+  /* The approved phone bar: the file, presence and Annotate, then one ⋯ for the rest. */
+  .wide-only,
   #end {
+    display: none;
+  }
+
+  .narrow-only {
+    display: inline;
+  }
+
+  .end-more {
+    display: block;
+  }
+
+  .text-size-button {
     margin-inline-start: auto;
   }
 
@@ -655,6 +841,28 @@ body {
      the reviewer with it. */
   .presence-since {
     display: none;
+  }
+
+  /* The approved phone footer is two rows: what changed and what waits on the reviewer, then the
+     reason beside Approve and Send. Every control there takes a thumb. */
+  .foot {
+    justify-content: space-between;
+    padding: var(--hw-space-4) var(--hw-space-16) var(--hw-space-12);
+  }
+
+  .foot-question,
+  .changes-step .hw-btn {
+    min-height: 2.75rem;
+  }
+
+  /* At a large text size on the narrowest phone the reason takes a row of its own above the buttons. */
+  .send {
+    flex-basis: 100%;
+  }
+
+  .approve-reason {
+    flex: 1 1 9rem;
+    text-align: start;
   }
 
   .text-size-panel[popover] {

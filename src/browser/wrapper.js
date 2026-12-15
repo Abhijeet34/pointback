@@ -7,6 +7,7 @@
 // `navigator.userActivation`, which the page can neither read nor forge. docs/THREAT-MODEL.md
 // names what that check still allows.
 const chromeOrigin = `http://${location.hostname === "localhost" ? "127.0.0.1" : "localhost"}:${location.port}`;
+const BLANK = "about:blank";
 let page = /** @type {HTMLIFrameElement | null} */ (null);
 const toChrome = (message) => parent.postMessage(message, chromeOrigin);
 // The page under review fills this frame edge to edge, so its coordinates are the chrome frame's.
@@ -32,8 +33,11 @@ window.addEventListener("message", (event) => {
   }
 });
 
+let asked = "";
+
 /** Shows the page at `url`, making the frame the first time. */
 function show(url) {
+  asked = url;
   if (page) {
     page.src = url;
     return;
@@ -58,7 +62,9 @@ function show(url) {
       page.blur();
       page.focus();
     }
-    postMessage({ type: "loaded" }, location.origin);
+    // The blank page standing in for one unloaded for a note is no load to judge. Told late, it read as
+    // the page's own failed load once the note was done, so the page was shown twice and forgot the note.
+    if (asked !== BLANK) postMessage({ type: "loaded" }, location.origin);
   });
   document.body.append(page);
 }
@@ -71,7 +77,7 @@ function show(url) {
 function unload(n) {
   page?.remove();
   page = null;
-  show("about:blank");
+  show(BLANK);
   toChrome({ type: "unloaded", n });
 }
 
