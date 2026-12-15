@@ -5148,7 +5148,7 @@ test(
   },
 );
 
-/** Each unsent note's Edit, × and an open edit's Save as they paint, with the words it holds. */
+/** Each unsent note's Edit, Remove and an open edit's Save as they paint, with the words it holds. */
 const MARGIN_PAINT = `JSON.stringify([...document.querySelectorAll('.mark:not(.sent)')].map((li) => {
   const paint = (button) => button && { disabled: button.disabled, cursor: getComputedStyle(button).cursor };
   return {
@@ -5504,6 +5504,15 @@ test(
       const changed = "document.getElementById('changed').textContent";
       assert.equal(await page.eval(changed), "", "a first round has nothing to compare with");
       await noteOn(page, artifact, "#p1", "Say which three steps");
+      assert.deepEqual(
+        JSON.parse(
+          await page.eval(`JSON.stringify({
+            off: document.getElementById('approve').disabled,
+            why: document.getElementById('approveReason').textContent,
+          })`),
+        ),
+        { off: true, why: "Approve opens once the unsent note is sent or removed." },
+      );
       // A verdict over a note still unsent would contradict it, so the dialog does not offer one.
       await clickOn(page, "document.getElementById('end')");
       await page.waitFor("document.getElementById('endDialog').open");
@@ -5514,28 +5523,54 @@ test(
       await page.waitFor("document.querySelectorAll('.mark.sent').length === 1");
       const batch = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
       assert.equal(batch.status, "feedback");
+      // An unanswered question holds Approve shut too, and a later reply that settles it opens it.
+      await cli(["reply", file, "1", "--question", "--message", "Which three?"], own.env);
+      await page.waitFor(
+        "document.getElementById('approveReason').textContent === \"Approve opens once you answer your agent's question.\"",
+      );
+      assert.equal(await page.eval("document.getElementById('approve').disabled"), true);
+      await cli(["reply", file, "1", "--done"], own.env);
+      await page.waitFor("!document.getElementById('approve').disabled");
 
       // The agent rewrites one block, so one place is marked, and nothing the agent left alone is.
       writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>When to roll back</h3>"));
       await page.waitFor("document.body.dataset.revision === '1'");
-      await page.waitFor(
-        `${changed} === "One place has changed since you last sent, marked at the left edge of the page."`,
+      await page.waitFor(`${changed} === "1 change since you sent, marked at the left edge."`);
+
+      assert.equal(await page.eval("document.getElementById('tally').textContent"), "1 answered");
+      // Next brings the change into view, however far down the page it is.
+      const top = "Math.round(document.querySelector('h3').getBoundingClientRect().top)";
+      const before = Number(await artifact.eval(top));
+      await clickOn(page, "document.getElementById('changeNext')");
+      await page.waitFor(`${changed} === "Change 1 of 1, marked at the left edge."`);
+      await artifact.waitFor(
+        `Math.abs(${top} - innerHeight / 2) < innerHeight / 3 && ${top} !== ${before}`,
       );
 
-      await clickOn(page, "document.getElementById('end')");
+      // With nothing unsent, the footer offers Approve, and its dialog offers nothing else.
+      await clickOn(page, "document.getElementById('approve')");
       await page.waitFor("document.getElementById('endDialog').open");
       assert.deepEqual(
         JSON.parse(
           await page.eval(`JSON.stringify({
+            title: document.getElementById('endTitle').textContent,
             approve: !document.getElementById('endApprove').hidden,
-            endAccent: document.getElementById('endGo').classList.contains('hw-btn--accent'),
+            end: !document.getElementById('endGo').hidden,
           })`),
         ),
-        { approve: true, endAccent: false },
-        "with nothing unsent, Approve is the dialog's one accent",
+        { title: "Approve this page?", approve: true, end: false },
       );
       await clickOn(page, "document.getElementById('endApprove')");
       await page.waitFor(noticeSays("You approved this review."));
+      assert.deepEqual(
+        JSON.parse(
+          await page.eval(`JSON.stringify({
+            tone: document.getElementById('notice').dataset.tone,
+            approve: document.getElementById('approve').hidden,
+          })`),
+        ),
+        { tone: "success", approve: true },
+      );
       const polled = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
       assert.deepEqual(
         { status: polled.status, verdict: polled.verdict, by: polled.ended_by },

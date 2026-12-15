@@ -37,9 +37,9 @@
   // highlight, on the house focus ring in both schemes: the page under review may be white or dark
   // whatever the reviewer prefers, and the dark accent solid is under 2:1 on white.
   const ROLES = `
-    :host { --hw-accent: oklch(0.78 0.12 230); --hw-on-accent: oklch(0.21 0.012 260); --hw-accent-text: oklch(0.489 0.097 230); --hw-surface: #fff; --hw-focus: oklch(0.619 0.108 230); --hw-green-9: oklch(0.55 0.14 150); --hw-amber-9: oklch(0.573 0.124 70); --hw-gray-9: oklch(0.566 0.012 260); --hw-on-solid: #fff; --halo: oklch(0.21 0.012 260); --ring: var(--hw-focus); }
+    :host { --hw-accent: oklch(0.78 0.12 230); --hw-on-accent: oklch(0.21 0.012 260); --hw-accent-text: oklch(0.489 0.097 230); --hw-surface: #fff; --hw-focus: oklch(0.619 0.108 230); --hw-green-9: oklch(0.55 0.14 150); --hw-amber-9: oklch(0.573 0.124 70); --hw-gray-9: oklch(0.566 0.012 260); --hw-insert: oklch(0.48 0.132 150); --hw-on-solid: #fff; --halo: oklch(0.21 0.012 260); --ring: var(--hw-focus); }
     @media (prefers-color-scheme: dark) {
-      :host { --hw-on-accent: oklch(0.165 0.012 260); --hw-accent-text: oklch(0.663 0.12 230); --hw-surface: oklch(0.195 0.012 260); --hw-focus: oklch(0.516 0.102 230); --halo: oklch(0.165 0.012 260); }
+      :host { --hw-on-accent: oklch(0.165 0.012 260); --hw-accent-text: oklch(0.663 0.12 230); --hw-surface: oklch(0.195 0.012 260); --hw-focus: oklch(0.516 0.102 230); --hw-insert: oklch(0.655 0.14 150); --halo: oklch(0.165 0.012 260); }
     }`;
 
   // A constructed sheet, since a page whose own policy allows no inline style refuses a <style> here too
@@ -110,7 +110,7 @@
       .pin[data-state="question"] { background: var(--hw-amber-9); color: var(--hw-on-solid); }
       .pin[data-state="declined"] { background: var(--hw-gray-9); color: var(--hw-on-solid); }
       .pin[data-active] { box-shadow: 0 0 0 2px var(--halo), 0 0 0 5px var(--hw-accent); }
-      .change { position: absolute; width: 3px; border-radius: 2px; background: var(--ring); pointer-events: none; }
+      .change { position: absolute; width: 4px; border-radius: 0; background: var(--hw-insert); pointer-events: none; }
       .pin:focus-visible { outline: 2px solid var(--hw-focus); outline-offset: 2px; box-shadow: 0 0 0 6px var(--halo); }`,
   );
   const pinLayer = /** @type {HTMLElement} */ (pinRoot.querySelector(".pins"));
@@ -186,6 +186,8 @@
       setPins(data.pins);
     } else if (data?.nonce === nonce && data.type === "reveal") {
       reveal(data.n);
+    } else if (data?.nonce === nonce && data.type === "change" && Number.isInteger(data.i)) {
+      revealChange(data.i);
     } else if (data?.nonce === nonce && data.type === "text-size") {
       setTextSize(data.size);
     }
@@ -710,6 +712,14 @@
       blocks.push({ element, digest });
     }
     return blocks;
+  }
+
+  // The chrome steps through the changes by index; the page only scrolls, and says nothing back.
+  function revealChange(i) {
+    const change = changes[((i % changes.length) + changes.length) % changes.length];
+    if (!change) return;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    change.element.scrollIntoView({ block: "center", behavior: still ? "instant" : "smooth" });
   }
 
   function markChanges(changed) {

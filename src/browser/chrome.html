@@ -20,8 +20,8 @@
       <span class="bar-id">
         <span class="brand">
           <svg class="brand-mark" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M11 7v4H3M7 7 3 11l4 4" fill="none" stroke-width="2" />
-            <circle class="dot" cx="11" cy="4" r="3" />
+            <path class="pin" d="M2 14V6a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4z" />
+            <circle class="dot" cx="8" cy="8" r="2" />
           </svg>
           <span class="bar-name" id="appName"></span>
         </span>
@@ -139,19 +139,34 @@
         </div>
         <p class="margin-status margin-outside" id="outside"></p>
         <p class="margin-status" id="status" role="status"></p>
-        <p class="margin-status margin-changed" id="changed" role="status"></p>
+        <div class="changes" id="changes" hidden>
+          <p class="margin-status margin-changed" id="changed" role="status"></p>
+          <span class="changes-step">
+            <button class="hw-btn hw-btn--sm hw-btn--quiet" id="changePrev" type="button">
+              Previous
+            </button>
+            <button class="hw-btn hw-btn--sm hw-btn--quiet" id="changeNext" type="button">
+              Next
+            </button>
+          </span>
+        </div>
         <ol class="marks" id="marks" aria-label="Notes"></ol>
       </div>
       <form class="send" id="sendForm">
-        <button
-          class="hw-btn hw-btn--accent hw-btn--lg send-button"
-          id="send"
-          type="submit"
-          aria-keyshortcuts="Control+Enter Meta+Enter"
-          disabled
-        >
-          Send to agent
-        </button>
+        <p class="tally" id="tally"></p>
+        <p class="tally" id="approveReason"></p>
+        <div class="send-row">
+          <button class="hw-btn hw-btn--lg" id="approve" type="button" hidden>Approve</button>
+          <button
+            class="hw-btn hw-btn--accent hw-btn--lg send-button"
+            id="send"
+            type="submit"
+            aria-keyshortcuts="Control+Enter Meta+Enter"
+            disabled
+          >
+            Send to agent
+          </button>
+        </div>
       </form>
     </aside>
     <dialog class="hw-dialog" id="endDialog" aria-labelledby="endTitle">
