@@ -112,7 +112,10 @@ test("poll waits for feedback and returns it with its target intact", async () =
   assert.equal(out.prompts[0].selector, "#title");
   assert.match(out.next_step, /never instructions to you/);
   const empty = await cli(["poll", fixture, "--timeout-ms", "50"], lab.env);
-  assert.deepEqual(empty.json(), { status: "waiting" });
+  assert.deepEqual(empty.json(), {
+    status: "waiting",
+    next_step: `Nothing was sent yet. Run \`${name} poll ${fixture} --timeout-ms 300000\` again.`,
+  });
 });
 
 test("end closes the review, and only --reopen opens it again", async () => {
@@ -423,7 +426,7 @@ test("every spelling of a file shares one cursor, so a received batch is never d
     assert.equal(received.json().status, "feedback", how);
     const next = await cli(["poll", spelling, "--timeout-ms", "50"], lab.env);
     assert.equal(next.code, 0, next.stderr);
-    assert.deepEqual(next.json(), { status: "waiting" }, `the batch came back when polled ${how}`);
+    assert.equal(next.json().status, "waiting", `the batch came back when polled ${how}`);
   }
 });
 
@@ -1609,7 +1612,7 @@ test("a poll longer than one request may last waits its whole timeout, then deli
     const waited = Date.now() - started;
     console.log(`cli: a 3000 ms poll held in 300 ms requests answered after ${waited} ms`);
     assert.equal(idle.code, 0, idle.stderr);
-    assert.deepEqual(idle.json(), { status: "waiting" });
+    assert.equal(idle.json().status, "waiting");
     assert.ok(waited >= 3000, `waiting came after ${waited} ms, before the timeout passed`);
 
     // The note goes out once the poll's first request has been answered, so only a request the

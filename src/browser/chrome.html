@@ -139,6 +139,7 @@
         </div>
         <p class="margin-status margin-outside" id="outside"></p>
         <p class="margin-status" id="status" role="status"></p>
+        <p class="margin-status margin-changed" id="changed" role="status"></p>
         <ol class="marks" id="marks" aria-label="Notes"></ol>
       </div>
       <form class="send" id="sendForm">
@@ -169,6 +170,15 @@
             Discard and end
           </button>
           <button class="hw-btn hw-btn--accent" id="endGo" value="end" type="submit">End</button>
+          <button
+            class="hw-btn hw-btn--accent"
+            id="endApprove"
+            value="approve"
+            type="submit"
+            hidden
+          >
+            Approve
+          </button>
         </div>
       </form>
     </dialog>

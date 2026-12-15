@@ -432,6 +432,27 @@ test("the page outline is bounded, replaced with each batch, and delivered with 
   assert.equal(final.session_ended, true);
   store.reopen(key);
 
+  // Approving over notes still unsent would contradict them, so it is refused until they are sent or discarded.
+  store.addDraft(key, prompt());
+  assert.throws(
+    () => store.end(key, "user", undefined, "approved"),
+    (e) => e.status === 409,
+  );
+  assert.deepEqual(store.end(key, "user", "discard", "approved"), {
+    status: "ended",
+    ended_by: "user",
+    queued: 0,
+    verdict: "approved",
+  });
+  assert.equal((await store.waitForFeedback(key, 20)).verdict, "approved");
+  assert.deepEqual(store.status(key).ended.verdict, "approved");
+  // An end that comes after keeps the first answer, verdict included; a reopen clears it.
+  assert.equal(store.end(key, "agent").verdict, "approved");
+  store.reopen(key);
+  assert.equal(store.status(key).ended, null);
+  assert.equal(store.end(key, "agent").verdict, undefined);
+  store.reopen(key);
+
   for (const [structure, message] of [
     [7, "structure must be a string"],
     ["x".repeat(limits.structureChars + 1), `structure over ${limits.structureChars} characters`],
@@ -764,6 +785,45 @@ test("a poller wakes on feedback, times out to waiting, and a losing poller keep
   );
   aborted.abort();
   assert.equal(await third, null);
+});
+
+test("a send records the page's blocks as the next round's baseline, which every tab is told", () => {
+  const { dir, artifact } = lab();
+  const store = new SessionStore(dir);
+  const { key } = store.open(artifact);
+  const events = [];
+  store.on(key, (event) => events.push(event));
+  assert.deepEqual(store.status(key).baseline, [], "a first round has nothing to compare with");
+
+  store.addDraft(key, prompt(), undefined, [1, 2]);
+  store.addDraft(key, prompt("And the date"), undefined, [1, 3]);
+  assert.deepEqual(store.status(key).baseline, [], "unsent notes move nothing");
+  store.send(key);
+  assert.deepEqual(store.status(key).baseline, [1, 3], "the page as the last note saw it");
+  assert.deepEqual(events.findLast((event) => event.type === "drafts").baseline, [1, 3]);
+
+  // A send-and-end is a send too; a note added without blocks leaves the baseline alone.
+  store.addDraft(key, prompt(), undefined, [7]);
+  store.end(key, "user", "send");
+  assert.deepEqual(store.status(key).baseline, [7]);
+  store.reopen(key);
+  store.addDraft(key, prompt());
+  store.send(key);
+  assert.deepEqual(store.status(key).baseline, [7]);
+  assert.deepEqual(new SessionStore(dir).status(key).baseline, [7], "it survives a restart");
+
+  for (const blocks of ["1,2", [-1], [2 ** 32], [1.5], Array(limits.changeBlocks + 1).fill(0)]) {
+    assert.throws(
+      () => store.addDraft(key, prompt(), undefined, blocks),
+      (e) => e.status === 400,
+      JSON.stringify(blocks).slice(0, 40),
+    );
+  }
+
+  // Only the page is marked from it, so a malformed one on disk is dropped rather than trusted.
+  const path = sessionFile(dir, key);
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), baseline: "x" }));
+  assert.deepEqual(new SessionStore(dir).status(key).baseline, []);
 });
 
 test("a batch whose delivery is lost is redelivered by uid until the agent acknowledges it", async () => {

@@ -21,6 +21,8 @@ const endButton = /** @type {HTMLButtonElement} */ (document.getElementById("end
 const endDialog = /** @type {HTMLDialogElement} */ (document.getElementById("endDialog"));
 const endGo = document.getElementById("endGo");
 const endDiscard = /** @type {HTMLButtonElement} */ (document.getElementById("endDiscard"));
+const endApprove = /** @type {HTMLButtonElement} */ (document.getElementById("endApprove"));
+const changedLine = document.getElementById("changed");
 const presencePill = document.getElementById("presence");
 const presenceText = document.getElementById("presenceText");
 const card = /** @type {HTMLFormElement} */ (document.getElementById("card"));
@@ -219,6 +221,13 @@ async function boot() {
   startHeartbeat(typeof app.idleMs === "number" ? app.idleMs : 1_800_000);
 }
 
+/** Block digests from the page or the review, kept only as the integers they must be. */
+function digests(raw) {
+  return Array.isArray(raw)
+    ? raw.filter((digest) => Number.isInteger(digest) && digest >= 0 && digest <= 0xffffffff)
+    : [];
+}
+
 /** Adopts the state the server just described, reloading the page under review if it moved on. */
 function sync(state) {
   revision = state.revision;
@@ -228,6 +237,7 @@ function sync(state) {
   tellOutside(state.outside);
   presence = state.presence;
   ended = state.ended;
+  baseline = digests(state.baseline);
   // The sent notes come with every hello, so a reply that landed while this page was away shows.
   chat = state.chat;
   pending = state.drafts;
@@ -410,7 +420,7 @@ function apply(event) {
   } else if (event.type === "presence") {
     presence = { state: event.state, since: event.since };
   } else if (event.type === "ended") {
-    ended = { by: event.by };
+    ended = { by: event.by, verdict: event.verdict };
     marksDirty = true;
     followAnnotate();
   } else if (event.type === "reopened") {
@@ -424,6 +434,7 @@ function apply(event) {
     draftsHeard += 1;
     // The notes a send moved arrive here, and so does the end of "Sending…".
     if (event.sent) {
+      baseline = digests(event.baseline);
       chat.push(...event.sent);
       sending = null;
     }
@@ -697,7 +708,14 @@ function renderNotice() {
   const [text, action] = fileGone
     ? ["The file was moved or deleted, so this review cannot go on.", false]
     : ended
-      ? [ended.by === "user" ? "You ended this review." : "Your agent ended this review.", false]
+      ? [
+          ended.verdict === "approved"
+            ? "You approved this review."
+            : ended.by === "user"
+              ? "You ended this review."
+              : "Your agent ended this review.",
+          false,
+        ]
       : !current
         ? ["Another tab took over this review, so this page has stopped updating.", true]
         : connection === "gone"
@@ -1138,6 +1156,13 @@ let held = false;
 let notedOnShow = /** @type {{ selector: string, refocus: boolean } | null} */ (null);
 // The outline of the page as last shown, which an answer carries: it points at no target of its own.
 let shownStructure;
+// The digests of the shown page's blocks, which a note added now records, and how many of them
+// changed since the reviewer last sent; `baseline` is the review's record of that last send.
+/** @type {number[]} */
+let shownBlocks = [];
+let shownChanged = 0;
+/** @type {number[]} */
+let baseline = [];
 
 function openCompose(note, label, outline, rects, from) {
   composing = { note, structure: typeof outline === "string" ? outline : undefined, from };
@@ -1268,6 +1293,7 @@ window.addEventListener("message", (event) => {
       scroll: lastScroll,
       pins: pinData(),
       textSize: frameTextSize(),
+      baseline,
       ...(noted && { noted: noted.selector, refocus }),
     });
     document.body.dataset.ready = "1";
@@ -1286,6 +1312,14 @@ window.addEventListener("message", (event) => {
     document.body.dataset.annotate = data.on ? "1" : "0";
   } else if (data.type === "shown") {
     shownStructure = data.structure;
+    shownBlocks = digests(data.blocks);
+    shownChanged = Number.isInteger(data.changed) && data.changed > 0 ? data.changed : 0;
+    setText(
+      changedLine,
+      shownChanged === 0
+        ? ""
+        : `${shownChanged === 1 ? "One place has" : `${shownChanged} places have`} changed since you last sent, marked at the left edge of the page.`,
+    );
     document.body.dataset.revision = String(shownRevision);
     delete document.body.dataset.page;
   } else if (data.type === "target" && data.note && typeof data.note === "object") {
@@ -1370,15 +1404,18 @@ endButton.addEventListener("click", () => {
     : "End this review?";
   document.getElementById("endText").textContent = count
     ? `${count === 1 ? "One note is" : `${count} notes are`} still waiting here. Ending sends ${count === 1 ? "it" : "them"} unless you discard ${count === 1 ? "it" : "them"}.`
-    : "Your agent is told the review is over and stops waiting for notes.";
+    : "Approve tells your agent the page is done. End stops the review without a verdict.";
   endGo.textContent = count ? `Send and end` : "End review";
   endDiscard.hidden = count === 0;
+  // A verdict over notes still unsent would contradict them, so it is offered only with none left.
+  endApprove.hidden = count > 0;
+  endGo.classList.toggle("hw-btn--accent", count > 0);
   endDialog.showModal();
 });
 
 endDialog.addEventListener("close", async () => {
   const choice = endDialog.returnValue;
-  if (choice !== "end" && choice !== "discard") return;
+  if (choice !== "end" && choice !== "discard" && choice !== "approve") return;
   // Discarding drops the note being edited and the one in the card along with the rest.
   if (choice === "discard") {
     editingNote = null;
@@ -1392,6 +1429,7 @@ endDialog.addEventListener("close", async () => {
     await api("POST", `/api/${key}/end`, {
       by: "user",
       drafts: choice === "end" ? "send" : "discard",
+      ...(choice === "approve" && { verdict: "approved" }),
     });
   } catch (error) {
     problem = `Could not end the review: ${error.message}`;
@@ -1493,6 +1531,7 @@ async function addNote() {
   const kept = await changeDrafts("add the note", "POST", `/api/${key}/drafts`, {
     draft: { selector, lines, tag, text, target, answers, prompt },
     structure: composing.structure,
+    blocks: shownBlocks,
   });
   adding = false;
   // A note the server did not take stays in the card, still typed, beside the reason.

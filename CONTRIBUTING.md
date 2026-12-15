@@ -1,6 +1,6 @@
 # Contributing to pointback
 
-Point at anything on a rendered HTML page and the agent that made it gets your note, with the exact target attached. Local-first, no network egress.
+Comment on elements of an HTML or Markdown page; your coding agent gets the exact selector.
 
 pointback has one maintainer, Abhijeet Halder, and changes are proposed as pull requests against `main`.
 Open an issue before starting anything larger than a small fix.

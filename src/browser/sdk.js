@@ -19,6 +19,11 @@
   const MAX_FOCUSABLE = 2000;
   // The outline rides inside an agent's context window, so it is bounded in characters, not elements.
   const MAX_OUTLINE_CHARS = 2000;
+  // The blocks whose text a round compares, innermost only, so a changed paragraph inside a list item
+  // is marked once; as many as the review keeps a digest of (`changeBlocks` in src/limits.js).
+  const BLOCKS =
+    "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th, dt, dd, figcaption, caption, summary";
+  const MAX_BLOCKS = 5000;
   const QUOTE_CHARS = 32;
   let nonce = "";
   let annotate = false;
@@ -99,15 +104,21 @@
     `
       ${ROLES}
       .pin { position: absolute; box-sizing: border-box; display: grid; place-items: center; min-width: ${PIN}px; height: ${PIN}px; padding: 0 4px; border: 0; border-radius: 50% 50% 50% 2px; background: var(--hw-accent); color: var(--hw-on-accent); font: 700 12px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; cursor: pointer; box-shadow: 0 0 0 2px var(--halo); }
-      .pin[hidden] { display: none; }
+      .pin[hidden], .change[hidden] { display: none; }
       .pin[data-state="queued"] { background: var(--hw-surface); color: var(--hw-accent-text); box-shadow: inset 0 0 0 1px var(--hw-accent), 0 0 0 2px var(--halo); }
       .pin[data-state="done"] { background: var(--hw-green-9); color: var(--hw-on-solid); }
       .pin[data-state="question"] { background: var(--hw-amber-9); color: var(--hw-on-solid); }
       .pin[data-state="declined"] { background: var(--hw-gray-9); color: var(--hw-on-solid); }
       .pin[data-active] { box-shadow: 0 0 0 2px var(--halo), 0 0 0 5px var(--hw-accent); }
+      .change { position: absolute; width: 3px; border-radius: 2px; background: var(--ring); pointer-events: none; }
       .pin:focus-visible { outline: 2px solid var(--hw-focus); outline-offset: 2px; box-shadow: 0 0 0 6px var(--halo); }`,
   );
   const pinLayer = /** @type {HTMLElement} */ (pinRoot.querySelector(".pins"));
+  // Under the pins: a bar beside each block that changed since the reviewer last sent.
+  const changeLayer = document.createElement("div");
+  pinRoot.prepend(changeLayer);
+  /** @type {{ element: Element, bar: HTMLElement }[]} */
+  let changes = [];
   /** @type {{ n: number, state: string, selector: string, tag: string, text: string, target?: any, button: HTMLButtonElement, anchor: Element | Range | null }[]} */
   let pins = [];
   let activePin = 0;
@@ -145,10 +156,23 @@
       setTextSize(data.textSize);
       // The agent may have rewritten the page, so every note is found again by its anchor.
       setPins(data.pins);
+      const baseline = Array.isArray(data.baseline) ? new Set(data.baseline) : new Set();
       // The chrome counts the page shown only once it has finished loading, been put back where
       // the reviewer was, and become annotatable; anything earlier is a page still moving. The
       // outline goes with it for a note the chrome composes without a target, an answer.
-      whenLoaded(() => send({ type: "shown", structure: pageOutline() }));
+      // The page's blocks go with it, so a note added now records the page as the reviewer saw it.
+      whenLoaded(() => {
+        const blocks = pageBlocks();
+        markChanges(
+          baseline.size === 0 ? [] : blocks.filter(({ digest }) => !baseline.has(digest)),
+        );
+        send({
+          type: "shown",
+          structure: pageOutline(),
+          blocks: blocks.map(({ digest }) => digest),
+          changed: changes.length,
+        });
+      });
     } else if (data?.nonce === nonce && data.type === "annotate") {
       setAnnotate(data.on);
       // The chrome cannot otherwise know when this arrived: it posts into a
@@ -670,6 +694,48 @@
     return lines.join("\n");
   }
 
+  /** Every visible innermost block with text, and a 32-bit FNV-1a digest of that text. */
+  function pageBlocks() {
+    const blocks = [];
+    for (const element of document.body.querySelectorAll(BLOCKS)) {
+      if (blocks.length >= MAX_BLOCKS) break;
+      if (element.querySelector(BLOCKS) || !element.checkVisibility()) continue;
+      const text = squash(element.textContent ?? "").trim();
+      if (text === "") continue;
+      let digest = 0x811c9dc5;
+      for (let i = 0; i < text.length; i += 1) {
+        digest ^= text.charCodeAt(i);
+        digest = Math.imul(digest, 0x01000193) >>> 0;
+      }
+      blocks.push({ element, digest });
+    }
+    return blocks;
+  }
+
+  function markChanges(changed) {
+    for (const { bar } of changes) bar.remove();
+    changes = changed.map(({ element }) => {
+      const bar = document.createElement("div");
+      bar.className = "change";
+      changeLayer.append(bar);
+      return { element, bar };
+    });
+    placeChanges();
+  }
+
+  // A bar stands in one gutter at the frame's left edge, the height of its block, as an editor marks
+  // changed lines: beside a block it could land on a list's marker or the block's first letter.
+  function placeChanges() {
+    const origin = pinHost.getBoundingClientRect();
+    for (const { element, bar } of changes) {
+      const box = element.getBoundingClientRect();
+      bar.hidden = !element.isConnected || box.height === 0;
+      bar.style.left = `${2 - origin.left}px`;
+      bar.style.top = `${box.top - origin.top}px`;
+      bar.style.height = `${box.height}px`;
+    }
+  }
+
   // A pin keeps its button across updates, so a reviewer whose focus is on one does not lose it
   // when a reply or another note changes the set.
   function setPins(list) {
@@ -1115,11 +1181,12 @@
   // or a scrolling box inside the page scrolls; the document's own scroll needs nothing.
   let placing = false;
   const replace = () => {
-    if (placing || pins.length === 0) return;
+    if (placing || pins.length + changes.length === 0) return;
     placing = true;
     requestAnimationFrame(() => {
       placing = false;
       placePins();
+      placeChanges();
     });
   };
   window.addEventListener("resize", replace);
