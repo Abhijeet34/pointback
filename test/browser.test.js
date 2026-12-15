@@ -1900,6 +1900,27 @@ test(
   },
 );
 
+// The blank page's load was told to the chrome too, and one that reached it after the note was done read as
+// the page's own failed load: the page was shown twice, and the second one did not know the note (macos-15,
+// run 49666326104).
+test(
+  "the chrome hears of the page's own load after a note, never of the blank page that stood in for it",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { session } = await focusCallsReview();
+    const { page, artifact } = await openReview(session.url);
+    await page.eval(`globalThis.told = [];
+      addEventListener("message", ({ data }) => {
+        if (data?.type === "loaded") told.push("loaded");
+        else if (data?.message?.type === "ready") told.push("ready");
+      });`);
+    await noteOn(page, artifact, "#p1", "Say how long");
+    await page.waitFor("told.lastIndexOf('loaded') > told.indexOf('ready')");
+    assert.deepEqual(JSON.parse(await page.eval("JSON.stringify(told)")), ["ready", "loaded"]);
+    await page.close();
+  },
+);
+
 test(
   "a card closed while a margin edit is open gives the edit the focus, with the page still out",
   { skip: !executable && "no browser found" },

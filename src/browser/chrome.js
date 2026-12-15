@@ -1743,7 +1743,7 @@ annotateSwitch.addEventListener("click", () => {
 });
 
 function pageLoaded() {
-  // about:blank loading in the page's place is the chrome's own doing, not a stray.
+  // A load of the page under way as it was unloaded for a note is no stray.
   if (!shownUrl || unloaded) return;
   const first = firstLoad;
   firstLoad = false;
