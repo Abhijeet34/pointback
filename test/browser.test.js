@@ -5107,17 +5107,18 @@ test(
           Math.abs(note.y - pins[note.n]) <= 1 ||
           (note.y > pins[note.n] && (note.gap === null || Math.abs(note.gap - read.gap) <= 1)),
       );
+    // The lines are drawn a frame after the notes are placed, so they are waited for with them: read at
+    // once on a fast runner there were none yet (ubuntu-24.04, run 49671306055).
+    const lined = ({ read, pins }) =>
+      Object.keys(pins).length === 3 &&
+      read.leaders.join() === [1, 2, 3].filter((n) => pins[n] < 800).join();
     let last;
-    await until(async () => placed((last = await level())), {
-      what: "the notes level with their pins",
+    await until(async () => placed((last = await level())) && lined(last), {
+      what: "the notes level with their pins, each pin in view with its line",
     }).catch((error) => {
       throw new Error(`${error.message}; last read ${JSON.stringify(last)}`);
     });
-    const first = await level();
-    assert.deepEqual(
-      first.read.leaders,
-      [1, 2, 3].filter((n) => first.pins[n] < 800),
-    );
+    const first = last;
     assert.ok(
       first.read.notes.slice(1).every((note) => note.gap >= first.read.gap - 1),
       `no note stands closer than the gap to the one above: ${JSON.stringify(first.read.notes)}`,
