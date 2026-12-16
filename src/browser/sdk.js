@@ -1343,6 +1343,8 @@
   });
   new ResizeObserver(replace).observe(document.documentElement);
   document.fonts?.ready.then(replace);
+  // One that arrives later can move words along their line and change no height, which nothing else hears.
+  document.fonts?.addEventListener("loadingdone", replace);
   whenLoaded(replace);
 
   // Every listener below is on the window in the capture phase, ahead of any the page adds to an

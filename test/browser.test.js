@@ -317,9 +317,15 @@ function alive(pid) {
 
 // A run that is killed, by a developer or by a runner ending a hung job, never reaches the launcher's
 // own cleanup, and a browser left behind held CPU and memory on a developer machine for 13 hours.
+// The question is whether the browser goes, not how soon: it took 0.2 s on an idle Mac and up to 12.2 s with
+// four busy processes to a core, 25 of 25 gone, so the default 10 s wait failed on a loaded machine alone.
+const KILLED_EXIT_MS = 60_000;
 test(
   "a browser whose test run is killed exits with it",
-  { skip: !executable && "no browser found", timeout: LAUNCH_BOUND_MS + MARGIN_MS },
+  {
+    skip: !executable && "no browser found",
+    timeout: LAUNCH_BOUND_MS + KILLED_EXIT_MS + MARGIN_MS,
+  },
   async () => {
     const temp = mkdtempSync(join(lab.dir, "holder-"));
     const holder = spawn(
@@ -341,6 +347,7 @@ test(
       holder.kill("SIGKILL");
       await until(() => !alive(pid), {
         what: `the browser ${pid} to exit after its run was killed`,
+        timeoutMs: KILLED_EXIT_MS,
       });
     } finally {
       holder.kill("SIGKILL");
@@ -5107,17 +5114,18 @@ test(
           Math.abs(note.y - pins[note.n]) <= 1 ||
           (note.y > pins[note.n] && (note.gap === null || Math.abs(note.gap - read.gap) <= 1)),
       );
+    // The lines are drawn a frame after the notes are placed, so they are waited for with them: read at
+    // once on a fast runner there were none yet (ubuntu-24.04, run 49671306055).
+    const lined = ({ read, pins }) =>
+      Object.keys(pins).length === 3 &&
+      read.leaders.join() === [1, 2, 3].filter((n) => pins[n] < 800).join();
     let last;
-    await until(async () => placed((last = await level())), {
-      what: "the notes level with their pins",
+    await until(async () => placed((last = await level())) && lined(last), {
+      what: "the notes level with their pins, each pin in view with its line",
     }).catch((error) => {
       throw new Error(`${error.message}; last read ${JSON.stringify(last)}`);
     });
-    const first = await level();
-    assert.deepEqual(
-      first.read.leaders,
-      [1, 2, 3].filter((n) => first.pins[n] < 800),
-    );
+    const first = last;
     assert.ok(
       first.read.notes.slice(1).every((note) => note.gap >= first.read.gap - 1),
       `no note stands closer than the gap to the one above: ${JSON.stringify(first.read.notes)}`,
@@ -5942,6 +5950,20 @@ test(
         { status: "ended", verdict: "approved", by: "user" },
       );
       assert.match(polled.next_step, /^The reviewer approved this page, so it is done\./);
+
+      // An edit after the approval is not covered by it, and the open tab stops saying it is.
+      writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>Never roll back</h3>"));
+      await page.waitFor(
+        noticeSays(
+          "The file changed after you approved it, so your approval does not cover what it says now. Ask your agent to open another round.",
+        ),
+      );
+      assert.equal(await page.eval("document.getElementById('notice').dataset.tone"), "");
+      // An agent tidying up with `end` says the same again, and does not revive the approval.
+      await page.eval("document.getElementById('notice').dataset.tone = 'stale'");
+      await cli(["end", file], own.env);
+      await page.waitFor("document.getElementById('notice').dataset.tone !== 'stale'");
+      assert.equal(await page.eval("document.getElementById('notice').dataset.tone"), "");
     } finally {
       await page?.close();
       await own.stop();
@@ -6170,6 +6192,75 @@ test(
       const polled = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
       assert.equal(polled.status, "waiting");
     } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
+  "a save that lands behind the Approve dialog is not approved, and approving what is then shown works",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page;
+    try {
+      const { file, html } = copyOfFixture();
+      const { url } = (await cli([file], own.env)).json().session;
+      ({ page } = await openReview(url));
+      await clickOn(page, "document.getElementById('approve')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>Never roll back</h3>"));
+      await page.waitFor("document.body.dataset.revision === '1'");
+      await clickOn(page, "document.getElementById('endApprove')");
+      await page.waitFor(
+        "/^Could not approve the review: .*the file changed since you opened this/.test(document.getElementById('status').textContent)",
+      );
+      assert.equal((await cli(["verify", file], own.env)).json().status, "unapproved");
+
+      await clickOn(page, "document.getElementById('approve')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      await clickOn(page, "document.getElementById('endApprove')");
+      await page.waitFor(noticeSays("You approved this review."));
+      assert.equal((await cli(["verify", file], own.env)).json().status, "approved");
+    } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
+  "Approve stays shut while a saved page is on its way, since the one on screen is the old one",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page;
+    try {
+      const { file, html } = copyOfFixture();
+      const { url } = (await cli([file], own.env)).json().session;
+      ({ page } = await openReview(url));
+      await page.waitFor("!document.getElementById('approve').disabled");
+      let held = null;
+      page.listen(({ method, params, sessionId }) => {
+        if (method === "Fetch.requestPaused" && !sessionId) held = params.requestId;
+      });
+      await page.browser.send("Fetch.enable", { patterns: [{ urlPattern: "*/plan.html?r=1" }] });
+      writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>Never roll back</h3>"));
+      await until(() => held !== null, { what: "the saved page to be asked for" });
+      assert.deepEqual(
+        JSON.parse(
+          await page.eval(
+            "JSON.stringify([document.getElementById('approve').disabled, document.getElementById('approveReason').textContent])",
+          ),
+        ),
+        [true, "Approve opens once the page has loaded."],
+      );
+      await page.browser.send("Fetch.continueRequest", { requestId: held });
+      await page.waitFor("!document.getElementById('approve').disabled");
+      assert.equal(await page.eval("document.body.dataset.revision"), "1");
+    } finally {
+      await page?.browser.send("Fetch.disable").catch(() => {});
       await page?.close();
       await own.stop();
     }
@@ -7900,6 +7991,46 @@ test(
 );
 
 test(
+  "at every text size a phone keeps at least a sixth of its window for the page under review, and every control",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const session = (await cli([file], lab.env)).json().session;
+    const short = [];
+    for (const [width, height] of [
+      [320, 568],
+      [390, 664],
+    ]) {
+      const page = await browser.page(session.url, { width, height });
+      try {
+        await page.waitFor("document.body.dataset.ready === '1'");
+        for (const size of ["s", "m", "l", "xl", "xxl"]) {
+          await page.eval(`document.querySelector('#textSize [data-size="${size}"]').click()`);
+          await page.waitFor(`document.documentElement.dataset.textSize === "${size}"`);
+          const [shown, scrolled] = JSON.parse(
+            await page.eval(
+              "JSON.stringify([document.getElementById('artifact').getBoundingClientRect().height, document.documentElement.scrollHeight])",
+            ),
+          );
+          const { controls } = JSON.parse(
+            await page.eval(reachability(["#textSizeButton", "#annotate", "#approve", "#send"])),
+          );
+          const cut = controls.filter((c) => !c.reachable).map((c) => c.selector);
+          if (shown < height / 6 || scrolled > height || cut.length > 0)
+            short.push({ at: `${size} at ${width}x${height}`, shown, scrolled, cut });
+        }
+      } finally {
+        // Every later review in this browser opens at the size picked last.
+        await page.eval("localStorage.setItem('textSize', 'm')");
+        await page.close();
+      }
+    }
+    assert.deepEqual(short, []);
+    rmSync(dirname(file), { recursive: true, force: true });
+  },
+);
+
+test(
   "at every text size Send and Approve stay whole inside the margin, beside a desktop page and under a phone's",
   { skip: !executable && "no browser found" },
   async () => {
@@ -8320,7 +8451,13 @@ async function pinsOnEach(page, artifact, selectors, passage) {
     await page.waitFor("document.getElementById('card').hidden");
     selectors = [...selectors, passage.selector];
   }
-  await artifact.eval("window.scrollTo({ top: 0, behavior: 'instant' })");
+  // The page was shown afresh after the last note, and a font still on its way moves its words: the
+  // pins are measured against words that have settled, once the frame that places them has painted.
+  await artifact.eval(`(async () => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+    await document.fonts.ready;
+    for (let i = 0; i < 2; i += 1) await new Promise(requestAnimationFrame);
+  })()`);
   return until(
     async () => {
       const shown = await pinsOn(artifact);
@@ -8329,6 +8466,65 @@ async function pinsOnEach(page, artifact, selectors, passage) {
     { what: `${selectors.length} pins` },
   );
 }
+
+// Pins were placed again when the page loaded or its height changed, so a font that arrived after both and
+// only moved words along their line left the pins standing on them.
+test(
+  "a font that arrives after the page has loaded, and changes no height, moves the pins off the words it moves",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const dir = mkdtempSync(join(lab.dir, "late-font-"));
+    const file = join(dir, "page.html");
+    const font = readFileSync(join(dirname(fixture), "block.woff2")).toString("base64");
+    writeFileSync(
+      file,
+      `<!doctype html><meta charset="utf-8"><title>Late font</title>
+      <style>body { margin: 60px } p { font: 24px/60px Late, monospace; height: 60px; white-space: nowrap; margin: 0 }
+      p span { margin-left: 60px }</style>
+      <main><p id="p1"><b id="b1">iiiiiiiiii</b><span>iiiiiiiiii</span></p><p>iiiiiiiiiiiiiiiiiiii</p></main>`,
+    );
+    const { session } = (await cli([file], lab.env)).json();
+    await api(session, "POST", "drafts", {
+      draft: { prompt: "Say more", selector: "#p1 > span", tag: "span", text: "iiiiiiiiii" },
+    });
+    const { page, artifact } = await openReview(session.url, { width: 1280, height: 800 });
+    const [pin] = await until(
+      async () => {
+        const shown = await pinsOn(artifact);
+        return shown.length === 1 ? shown : null;
+      },
+      { what: "the note's pin" },
+    );
+    // The load places the pins too, so the font comes only once that has been and painted.
+    await artifact.waitFor("document.readyState === 'complete'");
+    await artifact.eval(`(async () => {
+      for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame);
+    })()`);
+    const words = async () =>
+      JSON.parse(
+        await artifact.eval(
+          "JSON.stringify(document.querySelector('#p1 > span').getBoundingClientRect())",
+        ),
+      );
+    assert.ok(pin.left >= (await words()).right, "the pin stands after the words it is on");
+    const size =
+      "document.documentElement.scrollHeight + ' ' + document.documentElement.clientWidth";
+    const before = await artifact.eval(size);
+    await artifact.eval(`(async () => {
+      const face = new FontFace("Late", "url(data:font/woff2;base64,${font})");
+      // Added before it loads, as a sheet's own face is, so the page's font set tells of its arrival.
+      document.fonts.add(face);
+      await face.load();
+    })()`);
+    assert.equal(await artifact.eval(size), before, "the font changes no height");
+    const { right } = await words();
+    assert.ok(right > pin.right, "the words now reach past where the pin stood");
+    await until(async () => (await pinsOn(artifact))[0]?.left >= right, {
+      what: `the pin to stand after its words, which end at ${right}`,
+    });
+    await page.close();
+  },
+);
 
 test(
   "no pin covers a word of the page or leaves the frame, and a target's pins stand side by side",
@@ -8565,6 +8761,37 @@ test(
       rmSync(dirname(file), { recursive: true, force: true });
     }
     assert.deepEqual(seen, { 390: [], 800: [], 1440: [], 2560: [] });
+  },
+);
+
+// Opening a note has a phone's footer say why Approve waits, and the line it takes comes off the frame; the
+// card was placed for the taller frame, and only a change of its own size placed it again (macos-15, run
+// 49674094000).
+test(
+  "an open note card stays inside the frame when the footer grows under it",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const file = copyOfForm();
+    const url = (await cli([file], lab.env)).json().session.url;
+    const { page, artifact } = await openReview(url, { width: 390, height: 844 });
+    await artifact.eval(
+      `document.getElementById("agent").parentElement.scrollIntoView({ block: "center", behavior: "instant" })`,
+    );
+    await pointAt(page, artifact, "#agent");
+    await page.waitFor(
+      `document.getElementById("coverText").textContent === ${JSON.stringify(UNLOADED_LINE)}`,
+    );
+    const height = "document.getElementById('artifact').clientHeight";
+    const before = Number(await page.eval(height));
+    await page.eval("document.querySelector('.foot').style.paddingTop = '60px'");
+    assert.ok(Number(await page.eval(height)) < before - 40, "the footer took room from the frame");
+    await page.waitFor(`(() => {
+      const card = document.getElementById("card").getBoundingClientRect();
+      return card.bottom <= document.getElementById("artifact").getBoundingClientRect().bottom;
+    })()`);
+    assert.deepEqual(await cardAgainst(page), []);
+    await page.close();
+    rmSync(dirname(file), { recursive: true, force: true });
   },
 );
 

@@ -58,6 +58,7 @@ const newEpoch = () => randomBytes(8).toString("hex");
 const LEGACY_FILE = "state.json";
 /** Where every page served loads the SDK from; the daemon serves it among its own files. */
 const SDK_PATH = "/sdk.js";
+const SESSIONS_DIR = "sessions";
 
 // What keeps a review from being evicted at the cap, in the words the refusal names each one with.
 const HOLDS = [
@@ -95,6 +96,8 @@ export class SessionStore {
   #seen = new Map();
   /** Each session's page as `page` last made it; weak, so an evicted session takes its page along. */
   #pages = new WeakMap();
+  /** The revision and digest each session's page was last sent to a tab as; weak for the same reason. */
+  #sent = new WeakMap();
 
   /**
    * `stateDir` holds one file per session under `sessions/`, so a mutation rewrites only the session
@@ -106,7 +109,7 @@ export class SessionStore {
   constructor(stateDir, { live = () => false } = {}) {
     this.#stateDir = stateDir;
     this.#live = live;
-    this.#dir = privateDir(join(stateDir, "sessions"));
+    this.#dir = privateDir(join(stateDir, SESSIONS_DIR));
     this.#events.setMaxListeners(0);
     for (const name of readdirSync(this.#dir)) {
       const path = join(this.#dir, name);
@@ -389,6 +392,13 @@ export class SessionStore {
     return page;
   }
 
+  /** The page for a tab that asks for it as `revision`, remembering which bytes that tab was given. */
+  show(key, revision) {
+    const page = this.page(key);
+    this.#sent.set(this.get(key), { revision, digest: page.digest });
+    return page;
+  }
+
   /**
    * What the page loads from outside its root, which the review does not serve, so the agent and the
    * reviewer can be told why it looks unstyled rather than left to guess. Read from the file as it is.
@@ -432,9 +442,7 @@ export class SessionStore {
       chat: session.chat,
       drafts: session.drafts ?? [],
       presence: this.presence(key),
-      ended: session.endedAt
-        ? { by: session.endedBy, at: session.endedAt, ...verdictOf(session) }
-        : null,
+      ended: endingOf(session),
       baseline: session.baseline ?? [],
       gone: !existsSync(session.file),
     };
@@ -586,6 +594,7 @@ export class SessionStore {
           type: "reload",
           revision: adopted.revision,
           outside: this.outside(key),
+          ...(adopted.endedAt && { ended: endingOf(adopted) }),
         });
       return adopted?.revision ?? 0;
     }
@@ -594,6 +603,8 @@ export class SessionStore {
       type: "reload",
       revision: session.revision,
       outside: this.outside(key),
+      // An approval covers the bytes approved, so a tab showing one hears when the file leaves them.
+      ...(session.endedAt && { ended: endingOf(session) }),
     });
     return session.revision;
   }
@@ -613,9 +624,10 @@ export class SessionStore {
    * send-and-end can never strand them: "send" queues them, "discard" drops them, and leaving it
    * out keeps them sendable, which is what the agent's own end does. `by` is who closed the loop:
    * a user end refuses a plain reopen, an agent end does not. A reviewer who approves gives
-   * `verdict` "approved", and has no unsent note left to contradict it.
+   * `verdict` "approved", has no unsent note left to contradict it, and names in `revision` the
+   * state of the file they were shown.
    */
-  end(key, by, drafts, verdict) {
+  end(key, by, drafts, verdict, revision) {
     const session = this.get(key);
     // A review whose file moved or was deleted has nothing left to end; whoever asked, and every
     // open tab, is told that instead, so the answer is the one a poll on that path gets.
@@ -623,6 +635,8 @@ export class SessionStore {
     const unsent = session.drafts ?? [];
     if (verdict === "approved" && unsent.length > 0 && drafts !== "discard")
       throw new HttpError(409, "send or discard the unsent notes before approving");
+    const approving = verdict === "approved" && !session.endedAt;
+    const approved = approving ? this.#shownDigest(session, revision) : undefined;
     const queued =
       drafts === "send" && unsent.length > 0
         ? this.#accept(session, unsent, session.draftStructure)
@@ -636,13 +650,39 @@ export class SessionStore {
     if (!session.endedAt) {
       session.endedAt = new Date().toISOString();
       session.endedBy = by;
-      if (verdict) session.verdict = verdict;
+      if (approving) {
+        session.verdict = verdict;
+        session.approvedSha256 = approved;
+      }
     }
     const endedBy = session.endedBy;
     this.#clearWorking(key);
     this.#persist(session);
     this.#events.emit(key, { type: "ended", by: endedBy, queued, ...verdictOf(session) });
     return { status: "ended", ended_by: endedBy, queued, ...verdictOf(session) };
+  }
+
+  /**
+   * The digest of the file at the revision a reviewer was shown, or a refusal when it is no longer at
+   * that revision: a save landing as they approve would otherwise be approved unseen. The numbering is
+   * checked after the read, so bytes saved during it are refused too. The digest the tab was sent is
+   * compared as well, since a file swapped for one of its size and time changes no signature; a daemon
+   * started since has no such record, and goes by the numbering.
+   */
+  #shownDigest(session, revision) {
+    const digest = digestOf(session.file);
+    const sent = this.#sent.get(session);
+    if (
+      digest === undefined ||
+      (sent?.revision === revision && sent.digest !== digest) ||
+      revision !== session.revision ||
+      signature(session.file) !== session.numbered
+    )
+      throw new HttpError(
+        409,
+        "the file changed since you opened this; read it as it is now first",
+      );
+    return digest;
   }
 
   /**
@@ -674,6 +714,7 @@ export class SessionStore {
     delete session.endedAt;
     delete session.endedBy;
     delete session.verdict;
+    delete session.approvedSha256;
     this.#persist(session);
     this.#events.emit(key, { type: "reopened" });
   }
@@ -1059,8 +1100,54 @@ function validateTarget(raw) {
   throw new HttpError(400, "unknown target.type");
 }
 
-/** The reviewer's verdict on an ended review, when they gave one. */
-const verdictOf = (session) => (session.verdict ? { verdict: session.verdict } : {});
+/** The SHA-256 of a file's bytes, or undefined when they cannot be read. */
+function digestOf(file) {
+  try {
+    return createHash("sha256").update(readRegular(file)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The reviewer's verdict on an ended review, when they gave one. It covers the bytes they were shown
+ * and no others, so it says when the file has moved on from them; put back, it is approved again.
+ */
+function verdictOf(session) {
+  if (!session.verdict) return {};
+  // One given before approvals were bound to bytes has nothing to compare.
+  if (!session.approvedSha256) return { verdict: session.verdict };
+  const now = digestOf(session.file);
+  return {
+    verdict: session.verdict,
+    approved_sha256: session.approvedSha256,
+    ...(now !== undefined && now !== session.approvedSha256 && { changed_since_approval: true }),
+  };
+}
+
+/** Who ended a review, when, and their verdict; null while it runs. */
+const endingOf = (session) =>
+  session.endedAt ? { by: session.endedBy, at: session.endedAt, ...verdictOf(session) } : null;
+
+/**
+ * Whether a file is, right now, what its reviewer approved. Read from the stored session, which every
+ * change is written through to, so the check starts no daemon, writes nothing and repeats the same.
+ */
+export function approvalOf(stateDir, file) {
+  const sha256 = digestOf(file);
+  if (sha256 === undefined) return { status: "unreadable", file };
+  const key = sessionKey(file);
+  const session = readJson(join(stateDir, SESSIONS_DIR, `${key}.json`));
+  if (session?.key !== key || !session.endedAt || !session.approvedSha256)
+    return { status: "unapproved", file, sha256 };
+  return {
+    status: sha256 === session.approvedSha256 ? "approved" : "changed",
+    file,
+    sha256,
+    approved_sha256: session.approvedSha256,
+    approved_at: session.endedAt,
+  };
+}
 
 /** The page's block digests as the chrome read them from the page: 32-bit integers, bounded in count. */
 function validateBlocks(raw) {

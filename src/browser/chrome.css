@@ -748,15 +748,6 @@ body {
   text-wrap: pretty;
 }
 
-/* At a large text size one line of the label is wider than the room beside Approve, and the margin
-   would cut the button off, so the label wraps. A second row would cost a phone its list of notes. */
-.send-row .send-button {
-  min-width: 0;
-  padding: var(--hw-space-4) var(--hw-space-8);
-  white-space: normal;
-  text-wrap: balance;
-}
-
 .dialog-form {
   display: contents;
 }
@@ -771,11 +762,16 @@ body {
 }
 
 /* Below --hw-bp-lg (1024px), where the house rail stops being permanent, the margin becomes a band
-   under the page with a floor of four rows; media queries cannot read a custom property. */
+   under the page; media queries cannot read a custom property. The page keeps about a quarter of the
+   window and the band gives way first, down to two rows: with the band's floor held instead, the
+   largest text size left a small phone 2px of page. The bar and the footer give nothing: as `auto`
+   rows they shrink beside the band, which cut Annotate off. */
 @media (max-width: 1023px) {
   body {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) minmax(calc(var(--hw-row-h) * 4), 34vh) auto;
+    grid-template-rows:
+      max-content minmax(24vh, 1fr) minmax(calc(var(--hw-row-h) * 2), 34vh)
+      max-content;
     grid-template-areas:
       "bar"
       "mount"

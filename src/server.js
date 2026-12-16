@@ -390,7 +390,9 @@ async function api(req, res, url, ctx) {
       throw new HttpError(400, "drafts must be send or discard");
     if (body.verdict !== undefined && (body.verdict !== "approved" || body.by !== "user"))
       throw new HttpError(400, "verdict must be approved, and only the reviewer gives it");
-    return reply(res, ctx.store.end(key, body.by, body.drafts, body.verdict));
+    if (body.verdict !== undefined && !Number.isSafeInteger(body.revision))
+      throw new HttpError(400, "an approval names the revision it was given on; reload this tab");
+    return reply(res, ctx.store.end(key, body.by, body.drafts, body.verdict, body.revision));
   }
   throw new HttpError(405, "method not allowed");
 }
@@ -486,7 +488,10 @@ function serveArtifact(req, res, store, match) {
   if (file === session.file) {
     // A session opened before other files were refused still names one; it shows nothing.
     if (!artifactKind(file)) throw new HttpError(404, "not found");
-    const { body } = store.page(session.key);
+    const { body } = store.show(
+      session.key,
+      Number(new URL(req.url, "http://x").searchParams.get("r")),
+    );
     res.writeHead(200, { ...ARTIFACT_HEADERS, "content-type": contentTypes[".html"] });
     return res.end(body);
   }
