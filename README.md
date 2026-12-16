@@ -6,7 +6,7 @@ When an agent writes you a plan, telling it "fix the third bullet" leaves it gue
 With pointback you click the element and type a note, like a pull-request comment on the page.
 
 ```text
-you     on the review page, click "Ship on Friday", type "Which Friday?", press the Send to agent button
+you     on the review page, click "Ship on Friday", type "Which Friday?", press the Send 1 note button
 agent   runs `pointback poll plan.md`, which waits for your notes and prints each one as JSON:
         your words, the element's CSS selector, and its line numbers in plan.md
 agent   edits plan.md or asks back with `pointback reply`; the answer appears under your note
@@ -25,7 +25,7 @@ One reviewer, one local file, and nothing leaves your machine: see [Limits](#lim
 - **Every note gets an answer.** Done, Declined with a reason, or a question.
 - **You keep your place.** When the agent saves its edit, the page reloads where you were reading.
 - **You see what changed.** The next round marks every block the agent changed, added or moved since you sent.
-- **Approve ends it.** The agent hears that the page is done, not just that you stopped.
+- **Approve covers what you read.** If the file changes afterwards, the tab and `pointback verify` say it is no longer what you approved.
 
 Use it for the long plans, reports, specs and docs pages an agent writes you as HTML or Markdown, from any agent that runs shell commands.
 It is not for a framework app on a dev server, where your agent's own preview can map an element to its component, nor for one quick visual fix, where a screenshot says enough.
@@ -71,7 +71,7 @@ You can run the whole loop alone, playing both sides: the reviewer in the browse
    }
    ```
 
-1. In the tab, click "Ship on Friday", type `Which Friday? Give the date`, press Enter, then press the **Send to agent** button under the notes.
+1. In the tab, click "Ship on Friday", type `Which Friday? Give the date`, press Enter, then press **Send 1 note** at the bottom right.
 1. In the terminal, take the note as the agent would:
 
    ```sh

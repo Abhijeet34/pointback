@@ -43,7 +43,7 @@ test("--help aligns its descriptions and names every variable and file kind", as
   const usage = help.slice(help.indexOf("Usage:"), help.indexOf("Output is JSON"));
   const commands = usage.split("\n").filter((line) => line.startsWith(`  ${name}`));
   const described = usage.split("\n").filter((line) => /^ {3,}\S/.test(line));
-  assert.equal(commands.length, 6);
+  assert.equal(commands.length, 7);
   assert.deepEqual(new Set(described.map((line) => line.search(/\S/))).size, 1, usage);
   assert.match(usage, /\.md\b/);
   const read = new Set();
@@ -1505,6 +1505,82 @@ test("reply answers a note done, declined or with a question, and refuses a uid 
     unopened.stderr,
     /^error: no review of \S*a\.html is open: run `\S+ \S*a\.html` to open one$/m,
   );
+});
+
+test("an approval covers the bytes the reviewer was shown, and verify says whether the file still is them", async () => {
+  const own = isolatedEnv();
+  try {
+    const dir = mkdtempSync(join(own.dir, "pages-"));
+    const file = join(dir, "plan.md");
+    const seen = "# Plan\n\nDelete nothing.\n";
+    writeFileSync(file, seen);
+    const verify = async () => {
+      const { code, stdout, stderr } = await cli(["verify", file], own.env);
+      return { code, stderr, ...JSON.parse(stdout) };
+    };
+    const { url } = (await cli([file], own.env)).json().session;
+    const { port, token } = own.serverInfo();
+    const key = new URL(url).pathname.split("/").pop();
+    const approve = async (revision) => {
+      const res = await fetch(`http://127.0.0.1:${port}/api/${key}/end`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ by: "user", verdict: "approved", revision }),
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    const before = await verify();
+    assert.deepEqual([before.status, before.code], ["unapproved", 1]);
+
+    // Saved after the page was shown: the reviewer approves what they read, never what replaced it.
+    writeFileSync(file, "# Plan\n\nDrop the production table, then the backups.\n");
+    const stale = await approve(0);
+    assert.equal(stale.status, 409);
+    assert.match(stale.body.error, /the file changed since you opened this/);
+    assert.equal((await verify()).status, "unapproved");
+
+    // A tab following the file numbers the save and shows it, and that is what is approved.
+    const tab = new WebSocket(`ws://127.0.0.1:${port}/api/${key}/events`, [
+      "events",
+      `bearer.${token}`,
+    ]);
+    const { revision } = await new Promise((resolve, reject) => {
+      tab.addEventListener("message", ({ data }) => resolve(JSON.parse(data)), { once: true });
+      tab.addEventListener("error", reject, { once: true });
+    });
+    tab.close();
+    const given = await approve(revision);
+    assert.equal(given.status, 200, JSON.stringify(given.body));
+    const approved = await verify();
+    assert.deepEqual([approved.status, approved.code], ["approved", 0]);
+    assert.equal(approved.sha256, given.body.approved_sha256);
+    assert.deepEqual(await verify(), approved);
+
+    const agreed = readFileSync(file);
+    writeFileSync(file, seen);
+    const changed = await verify();
+    assert.deepEqual([changed.status, changed.code], ["changed", 1]);
+    assert.equal(changed.approved_sha256, approved.sha256);
+    const polled = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
+    assert.deepEqual([polled.verdict, polled.changed_since_approval], ["approved", true]);
+    assert.match(polled.next_step, /the approval does not cover it/);
+
+    // The bytes are what was approved, not the moment, so putting them back is enough; and the answer
+    // comes from the stored review, with no daemon running and none started for it.
+    writeFileSync(file, agreed);
+    await cli(["stop"], own.env);
+    assert.deepEqual(await verify(), approved);
+    assert.equal((await cli(["stop"], own.env)).json().status, "not-running");
+
+    await cli([file, "--reopen"], own.env);
+    assert.equal((await verify()).status, "unapproved");
+    rmSync(file);
+    const gone = await cli(["verify", file], own.env);
+    assert.deepEqual([gone.code, gone.stdout], [1, ""]);
+    assert.match(gone.stderr, /no such file/);
+  } finally {
+    await own.stop();
+  }
 });
 
 test("a reply that meets a session another process rewrote is made once more and lands", async () => {

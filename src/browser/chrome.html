@@ -20,8 +20,11 @@
       <span class="bar-id">
         <span class="brand">
           <svg class="brand-mark" viewBox="0 0 16 16" aria-hidden="true">
-            <path class="pin" d="M2 14V6a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4z" />
-            <circle class="dot" cx="8" cy="8" r="2" />
+            <mask id="brandBack">
+              <rect width="16" height="16" fill="#fff" />
+              <path d="M12 7.5A3.5 3.5 0 1 1 8.5 4L12 4Z" />
+            </mask>
+            <path class="pin" d="M1 8A7 7 0 1 1 8 15L1 15Z" mask="url(#brandBack)" />
           </svg>
           <span class="bar-name" id="appName"></span>
         </span>
@@ -35,7 +38,8 @@
           <span class="presence-since" id="presenceSince"></span>
         </span>
         <!-- The house's text-size setting, its five steps on <html>: one button in the bar opens them
-             in a house popover, and radiogroup.js gives the segments their arrow keys. -->
+             in a house popover, and radiogroup.js gives the segments their arrow keys. On a phone the
+             same button is the bar's ⋯, and End review moves into its popover. -->
         <button
           class="hw-btn hw-btn--quiet text-size-button"
           id="textSizeButton"
@@ -43,7 +47,7 @@
           popovertarget="textSizePanel"
           aria-label="Text size"
         >
-          Aa
+          <span class="wide-only">Aa</span><span class="narrow-only" aria-hidden="true">⋯</span>
         </button>
         <div class="hw-popover text-size-panel" id="textSizePanel" popover>
           <p class="hw-label" id="textSizeLabel">Text size</p>
@@ -99,12 +103,15 @@
               XXL
             </button>
           </span>
+          <button class="hw-btn hw-btn--quiet narrow-only end-more" id="endMore" type="button">
+            End review…
+          </button>
         </div>
         <label class="hw-switch annotate">
           <input id="annotate" type="checkbox" role="switch" checked aria-keyshortcuts="A" />
           Annotate
         </label>
-        <button class="hw-btn" id="end" type="button" disabled>End review</button>
+        <button class="hw-btn hw-btn--quiet" id="end" type="button" disabled>End review…</button>
       </span>
     </header>
     <main class="mount">
@@ -130,6 +137,9 @@
           placeholder="What should change here?"
           aria-label="Note"
         ></textarea>
+        <p class="card-hidden">
+          The page is hidden while you type, so it cannot read what you write.
+        </p>
         <p class="card-reason" id="cardReason" role="status" hidden></p>
         <div class="card-row">
           <button class="hw-btn hw-btn--quiet" id="cardCancel" type="button">Cancel</button>
@@ -137,6 +147,10 @@
         </div>
       </form>
     </main>
+    <!-- The lines from each pin to its note: drawn by the chrome from where the page says its pins
+         stand, and never pressable, so they take nothing from the page or the margin. -->
+    <svg class="leaders" id="leaders" aria-hidden="true"></svg>
+    <svg class="open-line" id="openLine" aria-hidden="true"></svg>
     <aside class="margin" aria-label="Notes">
       <div class="margin-body" id="marginBody">
         <div class="notice" id="notice" role="status" hidden>
@@ -145,38 +159,49 @@
             Take over here
           </button>
         </div>
+        <div class="margin-head" id="marginHead">
+          <p class="margin-unsent" id="unsent"></p>
+          <p class="margin-answers" id="answers"></p>
+        </div>
         <p class="margin-status margin-outside" id="outside"></p>
         <p class="margin-status" id="status" role="status"></p>
-        <div class="changes" id="changes" hidden>
-          <p class="margin-status margin-changed" id="changed" role="status"></p>
-          <span class="changes-step">
-            <button class="hw-btn hw-btn--sm hw-btn--quiet" id="changePrev" type="button">
-              Previous
-            </button>
-            <button class="hw-btn hw-btn--sm hw-btn--quiet" id="changeNext" type="button">
-              Next
-            </button>
-          </span>
-        </div>
         <ol class="marks" id="marks" aria-label="Notes"></ol>
       </div>
-      <form class="send" id="sendForm">
-        <p class="tally" id="tally"></p>
-        <p class="tally" id="approveReason"></p>
-        <div class="send-row">
-          <button class="hw-btn hw-btn--lg" id="approve" type="button" hidden>Approve</button>
-          <button
-            class="hw-btn hw-btn--accent hw-btn--lg send-button"
-            id="send"
-            type="submit"
-            aria-keyshortcuts="Control+Enter Meta+Enter"
-            disabled
-          >
-            Send to agent
-          </button>
-        </div>
-      </form>
     </aside>
+    <!-- The decision spans the tab: what changed on the page at its left, what waits on the
+         reviewer, then Approve and Send at its right, under the hand that writes the notes. -->
+    <footer class="foot">
+      <div class="changes" id="changes" hidden>
+        <p class="foot-changed" id="changed" role="status"></p>
+        <span class="changes-step">
+          <button class="hw-btn hw-btn--sm hw-btn--quiet" id="changePrev" type="button">
+            Previous
+          </button>
+          <button class="hw-btn hw-btn--sm hw-btn--quiet" id="changeNext" type="button">
+            Next
+          </button>
+        </span>
+      </div>
+      <button
+        class="hw-btn hw-btn--sm hw-btn--quiet foot-question"
+        id="questionLink"
+        type="button"
+        hidden
+      ></button>
+      <form class="send" id="sendForm">
+        <p class="approve-reason" id="approveReason"></p>
+        <button class="hw-btn hw-btn--lg" id="approve" type="button" hidden>Approve</button>
+        <button
+          class="hw-btn hw-btn--primary hw-btn--lg send-button"
+          id="send"
+          type="submit"
+          aria-keyshortcuts="Control+Enter Meta+Enter"
+          disabled
+        >
+          Send to agent
+        </button>
+      </form>
+    </footer>
     <dialog class="hw-dialog" id="endDialog" aria-labelledby="endTitle">
       <form method="dialog" class="dialog-form">
         <h2 class="hw-subheading" id="endTitle">End this review?</h2>
@@ -192,9 +217,9 @@
           >
             Discard and end
           </button>
-          <button class="hw-btn hw-btn--accent" id="endGo" value="end" type="submit">End</button>
+          <button class="hw-btn" id="endGo" value="end" type="submit">End</button>
           <button
-            class="hw-btn hw-btn--accent"
+            class="hw-btn hw-btn--primary"
             id="endApprove"
             value="approve"
             type="submit"

@@ -11,12 +11,16 @@ The agent has opened the page with `pointback <file>` and a browser tab shows it
 1. Point.
    Annotate is on when the tab opens, and the reviewer points: at an element, a button or a field by clicking it or Tabbing to it, at a passage by selecting the text, at a table cell by landing on it, at a spot on a chart by clicking it.
 1. Write the note in the card, and add it.
+   Beside the page the card opens in the margin, level with what was pointed at, and an answer opens under its question; the page is hidden while you type, so it cannot read what you write.
    Each note is a numbered pin on the page and the same number in the margin; pressing either one leads to the other, and a note not yet sent can be edited where it stands.
+   Beside the page, on a window 1024 px wide or wider, the margin lists the notes in the page's order and hangs each level with its pin, or just below the note above it, and a line in the gutter joins each to its pin; the margin scrolls as the page does, and the note shown last draws its line across the page to the pin itself.
 1. Send, or end.
    When the reviewer is done, End review closes the loop and sends whatever is still queued in the same step.
-   With nothing left unsent and no question from the agent left unanswered, Approve beside Send, or in the same dialog, tells the agent the page is done.
+   With nothing left unsent, no question from the agent left unanswered and the agent not working, Approve beside Send, or in the same dialog, tells the agent the page is done.
+   While Approve waits, the footer says on one line every note it waits on, such as "Approve opens once you answer note 2 and send or remove note 4", and Send says what it sends, such as "Send 1 note, 1 answer".
 1. Read what changed.
-   Once the agent saves its edits, every block whose text changed since the last Send has a green bar at the left edge of the page, and the margin counts them, with Previous and Next to step through.
+   Once the agent saves its edits, every block whose text changed since the last Send has a green bar at the left edge of the page, and the footer counts them, with Previous and Next to step through; each step marks its bar and shows the note whose pin stands on that block.
+   A note whose element is no longer on the page stands after the rest, under "No longer on the page".
 
 ### Controls
 
@@ -40,6 +44,7 @@ The pins are buttons after the page's own content, each named by its number and 
 
 The note shows as a numbered pin on the page and the same number in the margin.
 Once the agent replies, the margin shows Done, Declined with its reason, or the question, under the note it answers.
+A Done or Declined note folds to its number and one line of the reply, so what is still open stands out; press it, or its pin on the page, to read it whole.
 
 ## If it did not work
 

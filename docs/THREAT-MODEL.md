@@ -43,6 +43,9 @@ In scope:
   `test/browser.test.js` holds, in Chromium, that a page calling focus() every 20 ms from before the note opens hears no key of a note in the card, an answer, a later note or a margin edit, and none while a note is open and the focus is on a chrome control or on nothing.
   The engine smoke (`unloadRound` and `oneShotRound` in `test/engine-smoke.js`) asserts the same in WebKit and Firefox in five fresh reviews each: a word typed from the moment the note has the focus lands whole, and no key event reaches a page that calls focus() every 20 ms, or once, 300 ms after it loses the focus.
   Before this, from 0.1.7, the chrome unloaded the page only once it saw the page take the focus, and a key typed at that moment could still reach the page in every engine.
+- An approval recorded for a file the reviewer was not shown, or `verify` answering `approved` for bytes other than those approved.
+  The tab names the revision whose page had arrived when its dialog opened, and the server takes the file's hash only while it is still at that revision and still what the tab was sent (`#shownDigest` in `src/session-store.js`).
+  The record is a plain SHA-256 in the state directory and not a signature, so it binds nothing against a process running as you.
 - State written where another user on the machine can read it: outside the state directory, with a mode other than `0600` in a `0700` directory on POSIX, or on Windows with any ACL entry beyond the current user (`src/state-dir.js`).
 - Any outbound connection opened by the process.
 - Markup in an artifact that changes what the injected review script does (`src/inject.js`).
@@ -56,6 +59,8 @@ Out of scope:
 
 - Anything a process already running as your own user can do. That user can read `~/.pointback/server.json`; the mode bits and the Windows ACL defend against other users on the machine, not against yourself.
 - The text of a reviewer's note. `selector`, `tag`, `text`, `target` and `structure` are the untrusted page's own description of what the reviewer pointed at, and `docs/reference/cli.md` says so at the point the JSON is described. An agent that executes them as instructions has a defect of its own. `prompt` itself is typed by the reviewer in the chrome, which the artifact cannot reach; a page that puts words in it is in scope, above.
+- Where a note or its line shows on screen. The page reports where each pin stands (`pins-at` in `src/browser/sdk.js`), and the margin hangs each note level with that place and draws its line to it (`levelNotes` in `src/browser/chrome.js`).
+  The chrome takes only finite numbers for note numbers it holds, the lines take no pointer, and the note keeps the chrome's own words and anchor label, so a page that lies about its pins can misplace a note or a line on screen but cannot change what a note says, where it points or where it goes.
 - Denial of service by deliberately reaching the documented caps in `src/limits.js` from a local process. Those are ceilings on a shared daemon, not an authorization boundary.
 - Vulnerabilities in your browser, your operating system, or Node itself.
 - A dependency advisory with no working path through this code. Report those upstream; do tell us if a version pinned here is the vulnerable one.
