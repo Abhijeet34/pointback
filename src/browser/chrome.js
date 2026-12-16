@@ -1064,6 +1064,17 @@ function renderReason() {
 }
 
 /**
+ * Puts the line saying the page is out in the half of its view the open card is not in; a narrow view
+ * has no room beside it.
+ */
+function sideCover() {
+  const view = frame.parentElement.getBoundingClientRect();
+  const box = card.getBoundingClientRect();
+  const low = box.top + box.height / 2 > view.top + view.height / 2;
+  cover.dataset.side = card.hidden ? "" : low ? "start" : "end";
+}
+
+/**
  * A frame that strayed is covered where the reviewer is looking, with the way back on top, and so is
  * one the page is out of for a note, which keeps its box so the card is placed by it.
  */
@@ -1088,12 +1099,7 @@ function renderCover() {
         ? "The file was moved or deleted, so there is no page to show."
         : "Page hidden while you type. It comes back when you finish the note.",
     );
-    // The line sits in the half of the page's view the open card is not in; a narrow view has no room
-    // beside it.
-    const view = frame.parentElement.getBoundingClientRect();
-    const box = card.getBoundingClientRect();
-    const low = box.top + box.height / 2 > view.top + view.height / 2;
-    cover.dataset.side = card.hidden ? "" : low ? "start" : "end";
+    sideCover();
   } else cover.dataset.side = "";
   if (!strayed) return;
   setText(
@@ -1486,6 +1492,8 @@ function openCompose(note, label, outline, rects, from) {
   seatCard();
   placeCard(rects);
   render();
+  // A phone's footer says why Approve waits once a note is open, and takes the line from the frame.
+  placeCard(rects);
   intoNote(cardText);
 }
 
@@ -1600,10 +1608,15 @@ function placeCard(rects) {
 
 // A card grows after it is placed when its reason line shows, the reviewer drags its field taller or
 // picks a larger text size; placed again before that paints, it never runs past the foot of the frame,
-// where it would scroll the whole chrome and narrow the page under review.
-new ResizeObserver(() => {
-  if (!card.hidden) placeCard(placedFor);
-}).observe(card);
+// where it would scroll the whole chrome and narrow the page under review. The frame is watched as well:
+// a footer that takes another line while a note is written leaves it shorter.
+const cardFits = new ResizeObserver(() => {
+  if (card.hidden) return;
+  placeCard(placedFor);
+  if (unloaded && !strayed) sideCover();
+});
+cardFits.observe(card);
+cardFits.observe(frame);
 
 window.addEventListener("message", (event) => {
   // The wrapper's first load, judged here behind the wrapper's own word (below).

@@ -8444,7 +8444,13 @@ async function pinsOnEach(page, artifact, selectors, passage) {
     await page.waitFor("document.getElementById('card').hidden");
     selectors = [...selectors, passage.selector];
   }
-  await artifact.eval("window.scrollTo({ top: 0, behavior: 'instant' })");
+  // The page was shown afresh after the last note, and a font still on its way moves its words: the
+  // pins are measured against words that have settled, once the frame that places them has painted.
+  await artifact.eval(`(async () => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+    await document.fonts.ready;
+    for (let i = 0; i < 2; i += 1) await new Promise(requestAnimationFrame);
+  })()`);
   return until(
     async () => {
       const shown = await pinsOn(artifact);
@@ -8453,6 +8459,65 @@ async function pinsOnEach(page, artifact, selectors, passage) {
     { what: `${selectors.length} pins` },
   );
 }
+
+// Pins were placed again when the page loaded or its height changed, so a font that arrived after both and
+// only moved words along their line left the pins standing on them.
+test(
+  "a font that arrives after the page has loaded, and changes no height, moves the pins off the words it moves",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const dir = mkdtempSync(join(lab.dir, "late-font-"));
+    const file = join(dir, "page.html");
+    const font = readFileSync(join(dirname(fixture), "block.woff2")).toString("base64");
+    writeFileSync(
+      file,
+      `<!doctype html><meta charset="utf-8"><title>Late font</title>
+      <style>body { margin: 60px } p { font: 24px/60px Late, monospace; height: 60px; white-space: nowrap; margin: 0 }
+      p span { margin-left: 60px }</style>
+      <main><p id="p1"><b id="b1">iiiiiiiiii</b><span>iiiiiiiiii</span></p><p>iiiiiiiiiiiiiiiiiiii</p></main>`,
+    );
+    const { session } = (await cli([file], lab.env)).json();
+    await api(session, "POST", "drafts", {
+      draft: { prompt: "Say more", selector: "#p1 > span", tag: "span", text: "iiiiiiiiii" },
+    });
+    const { page, artifact } = await openReview(session.url, { width: 1280, height: 800 });
+    const [pin] = await until(
+      async () => {
+        const shown = await pinsOn(artifact);
+        return shown.length === 1 ? shown : null;
+      },
+      { what: "the note's pin" },
+    );
+    // The load places the pins too, so the font comes only once that has been and painted.
+    await artifact.waitFor("document.readyState === 'complete'");
+    await artifact.eval(`(async () => {
+      for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame);
+    })()`);
+    const words = async () =>
+      JSON.parse(
+        await artifact.eval(
+          "JSON.stringify(document.querySelector('#p1 > span').getBoundingClientRect())",
+        ),
+      );
+    assert.ok(pin.left >= (await words()).right, "the pin stands after the words it is on");
+    const size =
+      "document.documentElement.scrollHeight + ' ' + document.documentElement.clientWidth";
+    const before = await artifact.eval(size);
+    await artifact.eval(`(async () => {
+      const face = new FontFace("Late", "url(data:font/woff2;base64,${font})");
+      // Added before it loads, as a sheet's own face is, so the page's font set tells of its arrival.
+      document.fonts.add(face);
+      await face.load();
+    })()`);
+    assert.equal(await artifact.eval(size), before, "the font changes no height");
+    const { right } = await words();
+    assert.ok(right > pin.right, "the words now reach past where the pin stood");
+    await until(async () => (await pinsOn(artifact))[0]?.left >= right, {
+      what: `the pin to stand after its words, which end at ${right}`,
+    });
+    await page.close();
+  },
+);
 
 test(
   "no pin covers a word of the page or leaves the frame, and a target's pins stand side by side",
@@ -8689,6 +8754,37 @@ test(
       rmSync(dirname(file), { recursive: true, force: true });
     }
     assert.deepEqual(seen, { 390: [], 800: [], 1440: [], 2560: [] });
+  },
+);
+
+// Opening a note has a phone's footer say why Approve waits, and the line it takes comes off the frame; the
+// card was placed for the taller frame, and only a change of its own size placed it again (macos-15, run
+// 49674094000).
+test(
+  "an open note card stays inside the frame when the footer grows under it",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const file = copyOfForm();
+    const url = (await cli([file], lab.env)).json().session.url;
+    const { page, artifact } = await openReview(url, { width: 390, height: 844 });
+    await artifact.eval(
+      `document.getElementById("agent").parentElement.scrollIntoView({ block: "center", behavior: "instant" })`,
+    );
+    await pointAt(page, artifact, "#agent");
+    await page.waitFor(
+      `document.getElementById("coverText").textContent === ${JSON.stringify(UNLOADED_LINE)}`,
+    );
+    const height = "document.getElementById('artifact').clientHeight";
+    const before = Number(await page.eval(height));
+    await page.eval("document.querySelector('.foot').style.paddingTop = '60px'");
+    assert.ok(Number(await page.eval(height)) < before - 40, "the footer took room from the frame");
+    await page.waitFor(`(() => {
+      const card = document.getElementById("card").getBoundingClientRect();
+      return card.bottom <= document.getElementById("artifact").getBoundingClientRect().bottom;
+    })()`);
+    assert.deepEqual(await cardAgainst(page), []);
+    await page.close();
+    rmSync(dirname(file), { recursive: true, force: true });
   },
 );
 
