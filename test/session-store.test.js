@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -7,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +16,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { limits } from "../src/limits.js";
 import { EPOCH_PATTERN, SessionStore } from "../src/session-store.js";
+import { signature } from "../src/watch.js";
 
 function lab() {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pb-store-"));
@@ -438,11 +441,32 @@ test("the page outline is bounded, replaced with each batch, and delivered with 
     () => store.end(key, "user", undefined, "approved"),
     (e) => e.status === 409,
   );
-  assert.deepEqual(store.end(key, "user", "discard", "approved"), {
+  // A swap that keeps the file's size and time moves no signature, yet is not what the tab was sent.
+  const { file: shown } = store.get(key);
+  const sent = readFileSync(shown);
+  // A whole second, which every filesystem gives back exactly, so the signature cannot differ.
+  const when = new Date(Math.floor(Date.now() / 1000) * 1000);
+  utimesSync(shown, when, when);
+  store.catchUp(key);
+  const { revision, numbered } = store.get(key);
+  store.show(key, revision);
+  writeFileSync(shown, Buffer.alloc(sent.length, "x"));
+  utimesSync(shown, when, when);
+  assert.equal(signature(shown), numbered);
+  assert.throws(
+    () => store.end(key, "user", "discard", "approved", revision),
+    (e) => e.status === 409,
+  );
+  writeFileSync(shown, sent);
+  utimesSync(shown, when, when);
+  assert.deepEqual(store.end(key, "user", "discard", "approved", revision), {
     status: "ended",
     ended_by: "user",
     queued: 0,
     verdict: "approved",
+    approved_sha256: createHash("sha256")
+      .update(readFileSync(store.get(key).file))
+      .digest("hex"),
   });
   assert.equal((await store.waitForFeedback(key, 20)).verdict, "approved");
   assert.deepEqual(store.status(key).ended.verdict, "approved");

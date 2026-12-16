@@ -70,6 +70,12 @@ let chat = [];
 let session = null;
 let revision = 0;
 let shownRevision = -1;
+/** The revision whose page has arrived, or -1 while one is on its way: what the reviewer can have read. */
+let arrivedRevision = -1;
+/** The nonce of the page being replaced, whose last words say nothing about the one on its way. */
+let replacedNonce = "";
+/** The revision on screen when the reviewer was asked for a verdict, which is what an approval covers. */
+let askedRevision = -1;
 let shownUrl = "";
 let presence = { state: "waiting" };
 let ended = null;
@@ -296,6 +302,10 @@ function showPage() {
   }
   deferredReload = false;
   shownRevision = revision;
+  // Nothing has been read of a page on its way, and a dialog open over the old one asked about that.
+  arrivedRevision = -1;
+  askedRevision = -1;
+  replacedNonce = nonce;
   shownUrl = session.artifactUrl;
   firstLoad = true;
   // Absolute: the wrapper is served under the other loopback name, and the page under this one.
@@ -429,6 +439,8 @@ function apply(event) {
     fileGone = false;
     revision = event.revision;
     followAnnotate();
+    // An approved review hears here that the file is no longer what was approved.
+    if (event.ended) ended = event.ended;
     if (current) show();
   } else if (event.type === "rerooted") {
     session.artifactUrl = event.artifactUrl;
@@ -440,7 +452,7 @@ function apply(event) {
   } else if (event.type === "presence") {
     presence = { state: event.state, since: event.since };
   } else if (event.type === "ended") {
-    ended = { by: event.by, verdict: event.verdict };
+    ended = event;
     marksDirty = true;
     followAnnotate();
   } else if (event.type === "reopened") {
@@ -614,6 +626,7 @@ function verdictWaits() {
   if (strayed) return "Approve opens once you go back to the page under review.";
   if (!current && revision !== shownRevision)
     return "Approve opens once you take over here, since the file changed.";
+  if (arrivedRevision === -1) return "Approve opens once the page has loaded.";
   return "";
 }
 
@@ -979,13 +992,16 @@ for (const type of ["online", "offline"]) addEventListener(type, () => session &
 
 /** One line at the top of the margin for whatever has taken the page out of its normal state. */
 function renderNotice() {
-  notice.dataset.tone = ended?.verdict === "approved" && !fileGone ? "success" : "";
+  const lapsed = ended?.changed_since_approval === true;
+  notice.dataset.tone = ended?.verdict === "approved" && !fileGone && !lapsed ? "success" : "";
   const [text, action] = fileGone
     ? ["The file was moved or deleted. This review picks up again if it comes back.", false]
     : ended
       ? [
           ended.verdict === "approved"
-            ? "You approved this review."
+            ? lapsed
+              ? "The file changed after you approved it, so your approval does not cover what it says now. Ask your agent to open another round."
+              : "You approved this review."
             : ended.by === "user"
               ? "You ended this review."
               : "Your agent ended this review.",
@@ -1659,6 +1675,10 @@ window.addEventListener("message", (event) => {
     );
     document.body.dataset.revision = String(shownRevision);
     delete document.body.dataset.page;
+    if (nonce !== replacedNonce && arrivedRevision !== shownRevision) {
+      arrivedRevision = shownRevision;
+      render();
+    }
   } else if (data.type === "target" && data.note && typeof data.note === "object") {
     // The artifact proposes a target; the reviewer's instruction is composed in the chrome, never
     // sent by the page. A `queue` message carrying note text is deliberately not accepted here.
@@ -1853,6 +1873,12 @@ for (const [id, step] of /** @type {[string, number][]} */ ([
   });
 }
 
+/** Opens the dialog on the page as shown now: one that reloads behind it was not read. */
+function openEndDialog() {
+  askedRevision = arrivedRevision;
+  endDialog.showModal();
+}
+
 approveButton.addEventListener("click", () => {
   document.getElementById("endTitle").textContent = "Approve this page?";
   document.getElementById("endText").textContent =
@@ -1861,7 +1887,7 @@ approveButton.addEventListener("click", () => {
   endDiscard.hidden = true;
   endApprove.hidden = false;
   endApprove.disabled = false;
-  endDialog.showModal();
+  openEndDialog();
   endApprove.focus();
 });
 
@@ -1886,7 +1912,7 @@ endButton.addEventListener("click", () => {
   endApprove.hidden = count > 0 || chat.some((entry) => unanswered(entry));
   // A decision is ink, as Send is; the accent is for writing a note.
   endGo.classList.toggle("hw-btn--primary", count > 0);
-  endDialog.showModal();
+  openEndDialog();
 });
 
 endDialog.addEventListener("close", async () => {
@@ -1908,7 +1934,7 @@ endDialog.addEventListener("close", async () => {
       by: "user",
       // Approve names no notes, so the server refuses it over one that arrived behind the dialog.
       ...(choice === "approve"
-        ? { verdict: "approved" }
+        ? { verdict: "approved", revision: askedRevision }
         : { drafts: choice === "end" ? "send" : "discard" }),
     });
   } catch (error) {

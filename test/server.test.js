@@ -812,7 +812,9 @@ test("the reviewer ends the review with the queue attached, and only a reopen re
   // Only the reviewer approves, and approved is the one verdict there is.
   for (const body of [
     { by: "agent", verdict: "approved" },
-    { by: "user", verdict: "fine" },
+    { by: "user", verdict: "fine", revision: 0 },
+    // A tab from before approvals named their revision cannot say what its reviewer saw.
+    { by: "user", verdict: "approved" },
   ]) {
     assert.equal(
       await status(`/api/${opened.key}/end`, {

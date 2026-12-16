@@ -18,7 +18,7 @@ import { env, envPrefix, name, stateDirName, version } from "./identity.js";
 import { limits } from "./limits.js";
 import { unreviewable } from "./markdown.js";
 import { serve } from "./server.js";
-import { REPLY_STATUSES } from "./session-store.js";
+import { REPLY_STATUSES, approvalOf } from "./session-store.js";
 import { readPollCursor, stateDir, writePollCursor } from "./state-dir.js";
 
 const usage = `${name} ${version}
@@ -31,6 +31,8 @@ Usage:
       wait for the reviewer's feedback, up to N ms (default ${limits.pollTimeoutDefaultMs}, at most ${limits.pollTimeoutMaxMs})
   ${name} reply <file> <uid> --done|--declined|--question [--message TEXT]
       tell the reviewer what became of note <uid>
+  ${name} verify <file>
+      check that the file is byte for byte what the reviewer approved; exits 0 only then
   ${name} end <file>
       close the review; the tab says so
   ${name} stop
@@ -75,7 +77,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   if (values.help || positionals.length === 0) return print(stdout, usage);
 
   const [first, ...rest] = positionals;
-  const command = ["open", "poll", "reply", "end", "stop", "server"].includes(first)
+  const command = ["open", "poll", "reply", "verify", "end", "stop", "server"].includes(first)
     ? first
     : "open";
   const operands = command === first ? rest : positionals;
@@ -137,6 +139,16 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   const typed = command === "poll" ? pollTimeout(values["timeout-ms"]) : undefined;
   const refusal = command !== "open" && existsSync(file) && unreviewable(resolve(file));
   if (refusal) throw new Error(refusal);
+  if (command === "verify") {
+    const approval = approvalOf(dir, canonicalPath(file));
+    if (approval.status === "unreadable")
+      throw new Error(`${existsSync(file) ? "cannot read" : "no such file:"} ${file}`);
+    print(
+      stdout,
+      JSON.stringify({ ...approval, next_step: VERIFY_NEXT[approval.status](typedFile) }),
+    );
+    return approval.status === "approved" ? 0 : 1;
+  }
   serverEnv();
   const server = await ensureServer(dir);
 
@@ -260,8 +272,9 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     result.next_step = `Nothing was sent yet. Run ${pollAgain} again.`;
   }
   if (result.status === "ended") {
-    result.next_step =
-      result.verdict === "approved"
+    result.next_step = result.changed_since_approval
+      ? `The reviewer approved this page, and the file has changed since, so the approval does not cover it. ${LAPSED} ${again(typedFile)}`
+      : result.verdict === "approved"
         ? "The reviewer approved this page, so it is done. Do not poll this file again unless the user asks."
         : "The review is over. Do not poll this file again unless the user asks.";
   }
@@ -271,6 +284,16 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   if (result.status === "feedback" && typeof receipt === "number")
     writePollCursor(dir, canonical, { uid: receipt, epoch, outline });
 }
+
+const LAPSED =
+  "Put back what was approved, or tell the user what changed and ask for another round:";
+const again = (file) => `\`${name} ${file} --reopen\`.`;
+const VERIFY_NEXT = {
+  approved: () => "The file is what the reviewer approved.",
+  changed: (file) => `The file is not what the reviewer approved. ${LAPSED} ${again(file)}`,
+  unapproved: (file) =>
+    `No approval of this file is on record, so do not act on it as approved. Tell the user, and once they want to review it, run ${again(file)}`,
+};
 
 /** The reply's body from `reply <file> <uid>` and its flags: exactly one status, and the uid a note carries. */
 function replyArgs(uid, values) {

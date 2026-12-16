@@ -83,4 +83,13 @@ Every `feedback` batch repeats this command in `reply_with`.
 
 Poll again after replying, and keep going until `poll` answers `ended` or `gone`.
 An `ended` answer with `verdict: "approved"` means the user approved the page as it stands: tell them it is done, and make no further edit unless they ask.
+
+If you are about to act on an approved plan, check first that it is still the one approved:
+
+```sh
+pointback verify plan.html
+```
+
+It exits 0 only while the file is byte for byte what the user approved; on `changed` or `unapproved`, do not act on it, and do what `next_step` says.
+Any edit voids the approval, ticking a task off included, so track your progress somewhere other than the approved file.
 When the user tells you in chat that they are done, run `pointback end plan.html`; it closes the review in their tab too.

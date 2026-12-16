@@ -5942,6 +5942,20 @@ test(
         { status: "ended", verdict: "approved", by: "user" },
       );
       assert.match(polled.next_step, /^The reviewer approved this page, so it is done\./);
+
+      // An edit after the approval is not covered by it, and the open tab stops saying it is.
+      writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>Never roll back</h3>"));
+      await page.waitFor(
+        noticeSays(
+          "The file changed after you approved it, so your approval does not cover what it says now. Ask your agent to open another round.",
+        ),
+      );
+      assert.equal(await page.eval("document.getElementById('notice').dataset.tone"), "");
+      // An agent tidying up with `end` says the same again, and does not revive the approval.
+      await page.eval("document.getElementById('notice').dataset.tone = 'stale'");
+      await cli(["end", file], own.env);
+      await page.waitFor("document.getElementById('notice').dataset.tone !== 'stale'");
+      assert.equal(await page.eval("document.getElementById('notice').dataset.tone"), "");
     } finally {
       await page?.close();
       await own.stop();
@@ -6170,6 +6184,75 @@ test(
       const polled = (await cli(["poll", file, "--timeout-ms", "0"], own.env)).json();
       assert.equal(polled.status, "waiting");
     } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
+  "a save that lands behind the Approve dialog is not approved, and approving what is then shown works",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page;
+    try {
+      const { file, html } = copyOfFixture();
+      const { url } = (await cli([file], own.env)).json().session;
+      ({ page } = await openReview(url));
+      await clickOn(page, "document.getElementById('approve')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>Never roll back</h3>"));
+      await page.waitFor("document.body.dataset.revision === '1'");
+      await clickOn(page, "document.getElementById('endApprove')");
+      await page.waitFor(
+        "/^Could not approve the review: .*the file changed since you opened this/.test(document.getElementById('status').textContent)",
+      );
+      assert.equal((await cli(["verify", file], own.env)).json().status, "unapproved");
+
+      await clickOn(page, "document.getElementById('approve')");
+      await page.waitFor("document.getElementById('endDialog').open");
+      await clickOn(page, "document.getElementById('endApprove')");
+      await page.waitFor(noticeSays("You approved this review."));
+      assert.equal((await cli(["verify", file], own.env)).json().status, "approved");
+    } finally {
+      await page?.close();
+      await own.stop();
+    }
+  },
+);
+
+test(
+  "Approve stays shut while a saved page is on its way, since the one on screen is the old one",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const own = isolatedEnv();
+    let page;
+    try {
+      const { file, html } = copyOfFixture();
+      const { url } = (await cli([file], own.env)).json().session;
+      ({ page } = await openReview(url));
+      await page.waitFor("!document.getElementById('approve').disabled");
+      let held = null;
+      page.listen(({ method, params, sessionId }) => {
+        if (method === "Fetch.requestPaused" && !sessionId) held = params.requestId;
+      });
+      await page.browser.send("Fetch.enable", { patterns: [{ urlPattern: "*/plan.html?r=1" }] });
+      writeFileSync(file, html.replace("<h3>Trigger</h3>", "<h3>Never roll back</h3>"));
+      await until(() => held !== null, { what: "the saved page to be asked for" });
+      assert.deepEqual(
+        JSON.parse(
+          await page.eval(
+            "JSON.stringify([document.getElementById('approve').disabled, document.getElementById('approveReason').textContent])",
+          ),
+        ),
+        [true, "Approve opens once the page has loaded."],
+      );
+      await page.browser.send("Fetch.continueRequest", { requestId: held });
+      await page.waitFor("!document.getElementById('approve').disabled");
+      assert.equal(await page.eval("document.body.dataset.revision"), "1");
+    } finally {
+      await page?.browser.send("Fetch.disable").catch(() => {});
       await page?.close();
       await own.stop();
     }

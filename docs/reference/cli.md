@@ -9,6 +9,7 @@ Every command, flag and environment variable of the `pointback` CLI, what `poll`
 | `pointback <file> [--no-open] [--reopen] [--root <dir>]`                       | Opens a review of an HTML (`.html`, `.htm`) or Markdown (`.md`, `.markdown`) file in the browser |
 | `pointback poll <file> [--timeout-ms N]`                                       | Waits for the reviewer's feedback, up to N ms                                                    |
 | `pointback reply <file> <uid> --done\|--declined\|--question [--message TEXT]` | Tells the reviewer what became of note `<uid>`                                                   |
+| `pointback verify <file>`                                                      | Checks that the file is byte for byte what the reviewer approved; exits 0 only then              |
 | `pointback end <file>`                                                         | Closes the review; the tab says so                                                               |
 | `pointback stop`                                                               | Stops the background server                                                                      |
 | `pointback server`                                                             | Runs the server in the foreground                                                                |
@@ -99,6 +100,31 @@ Each note in `prompts` looks like this:
 
 A Markdown file's front matter shows as a code block and its `- [ ]` tasks as boxes, so the `text` of a note on a task carries its words without the brackets; `lines` names the line that holds both.
 Raw HTML in a Markdown file carries no `lines`.
+
+## Checking an approval
+
+An approval covers the bytes the reviewer was shown, not the path or the moment.
+The tab sends the revision that was on screen when its dialog opened, and the server refuses the approval with 409 when the file has moved on from it, so a save landing behind the dialog is never approved unseen.
+What is kept is the SHA-256 of the file, as `approved_sha256`.
+
+`pointback verify plan.md` compares the file with it, reading the stored review: it starts no server, writes nothing and answers the same every time, so a script or a hook can gate on its exit code.
+
+```sh
+pointback verify plan.md && ./carry-out-the-plan.sh
+```
+
+| `status`     | Exit | What it means                                                                                                                |
+| ------------ | ---- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `approved`   | 0    | The file is what the reviewer approved, at `approved_at`                                                                     |
+| `changed`    | 1    | It was approved, and is not those bytes now; `sha256` and `approved_sha256` differ                                           |
+| `unapproved` | 1    | No approval is on record: never reviewed, still open, ended without one, reopened, or dropped to make room for newer reviews |
+
+Any other failure, such as a missing file, prints its reason on stderr and exits 1.
+`poll` on an approved review whose file has changed adds `changed_since_approval: true`, and the open tab says the approval does not cover the file as it is.
+Putting the approved bytes back makes it approved again.
+
+It covers the file itself, not the images, styles or scripts it loads, and it shows that the plan is unchanged, not that the agent followed it.
+It guards against drift and mistakes, not against a program running as you, which can write the state directory (`docs/THREAT-MODEL.md`).
 
 ## Answering each note
 
