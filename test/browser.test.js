@@ -7983,6 +7983,46 @@ test(
 );
 
 test(
+  "at every text size a phone keeps at least a sixth of its window for the page under review, and every control",
+  { skip: !executable && "no browser found" },
+  async () => {
+    const { file } = copyOfFixture();
+    const session = (await cli([file], lab.env)).json().session;
+    const short = [];
+    for (const [width, height] of [
+      [320, 568],
+      [390, 664],
+    ]) {
+      const page = await browser.page(session.url, { width, height });
+      try {
+        await page.waitFor("document.body.dataset.ready === '1'");
+        for (const size of ["s", "m", "l", "xl", "xxl"]) {
+          await page.eval(`document.querySelector('#textSize [data-size="${size}"]').click()`);
+          await page.waitFor(`document.documentElement.dataset.textSize === "${size}"`);
+          const [shown, scrolled] = JSON.parse(
+            await page.eval(
+              "JSON.stringify([document.getElementById('artifact').getBoundingClientRect().height, document.documentElement.scrollHeight])",
+            ),
+          );
+          const { controls } = JSON.parse(
+            await page.eval(reachability(["#textSizeButton", "#annotate", "#approve", "#send"])),
+          );
+          const cut = controls.filter((c) => !c.reachable).map((c) => c.selector);
+          if (shown < height / 6 || scrolled > height || cut.length > 0)
+            short.push({ at: `${size} at ${width}x${height}`, shown, scrolled, cut });
+        }
+      } finally {
+        // Every later review in this browser opens at the size picked last.
+        await page.eval("localStorage.setItem('textSize', 'm')");
+        await page.close();
+      }
+    }
+    assert.deepEqual(short, []);
+    rmSync(dirname(file), { recursive: true, force: true });
+  },
+);
+
+test(
   "at every text size Send and Approve stay whole inside the margin, beside a desktop page and under a phone's",
   { skip: !executable && "no browser found" },
   async () => {
