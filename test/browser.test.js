@@ -391,7 +391,11 @@ test(
     const url = `http://127.0.0.1:${server.address().port}/never`;
     const other = await browser.page("about:blank");
     const tabs = async () =>
-      (await other.browser.send("Target.getTargets")).targetInfos.map((target) => target.targetId);
+      (await other.browser.send("Target.getTargets")).targetInfos
+        // Chrome 158 opens its address bar's popup and its own extensions' workers when it likes, and a
+        // run counted two of them as tabs left open (run 49692425537, macos-15).
+        .filter((target) => target.type === "page")
+        .map((target) => target.targetId);
     try {
       const listening = other.browser.listeners.length;
       const before = await tabs();
@@ -4961,8 +4965,15 @@ async function api(session, method, action, body) {
  * The pins as a reviewer meets them: the artifact's buttons a screen reader names "Note n, ...",
  * read from the frame's accessibility tree, each with the box it paints in the frame's viewport,
  * the ring it paints, and whether it takes keyboard focus. A pin that paints nothing is not one.
+ * Read once the page's fonts are in and two frames have run: a font moves the words at once and the
+ * pins in the next frame, so a pin read between the two stood 7 px short of the line measured after it
+ * (run 49692425537, macos-15). A hidden page runs no frames.
  */
 async function pinsOn(artifact) {
+  await artifact.eval(`(async () => {
+    await document.fonts.ready;
+    for (let i = 0; i < 2 && !document.hidden; i += 1) await new Promise(requestAnimationFrame);
+  })()`);
   const { nodes } = await artifact.send("Accessibility.getFullAXTree", {
     frameId: artifact.frameId,
   });
@@ -8451,13 +8462,7 @@ async function pinsOnEach(page, artifact, selectors, passage) {
     await page.waitFor("document.getElementById('card').hidden");
     selectors = [...selectors, passage.selector];
   }
-  // The page was shown afresh after the last note, and a font still on its way moves its words: the
-  // pins are measured against words that have settled, once the frame that places them has painted.
-  await artifact.eval(`(async () => {
-    window.scrollTo({ top: 0, behavior: "instant" });
-    await document.fonts.ready;
-    for (let i = 0; i < 2; i += 1) await new Promise(requestAnimationFrame);
-  })()`);
+  await artifact.eval("window.scrollTo({ top: 0, behavior: 'instant' })");
   return until(
     async () => {
       const shown = await pinsOn(artifact);
