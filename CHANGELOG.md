@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.1.9](https://github.com/Abhijeet34/pointback/compare/v0.1.8...v0.1.9) (2026-12-16)
+
+
+### Features
+
+* approve a review, and mark what changed since the last round ([#172](https://github.com/Abhijeet34/pointback/issues/172)) ([8c1de77](https://github.com/Abhijeet34/pointback/commit/8c1de771400e1e71bbdbd5c65a5dc601b76e2a8e))
+* bind an approval to the bytes the reviewer was shown, and verify it ([#178](https://github.com/Abhijeet34/pointback/issues/178)) ([363d885](https://github.com/Abhijeet34/pointback/commit/363d8853712b7d95ee4ed56f02aa2889a5f4c2f8))
+* **browser:** build the approved review-tab design ([#177](https://github.com/Abhijeet34/pointback/issues/177)) ([b5209d5](https://github.com/Abhijeet34/pointback/commit/b5209d5574e73e2e74edaa14d7757ac7f84d5289))
+* **browser:** redesign the review tab as a proof sheet ([#173](https://github.com/Abhijeet34/pointback/issues/173)) ([c28c0d6](https://github.com/Abhijeet34/pointback/commit/c28c0d60fe1363f019b385ce988ae7c5a62871cb))
+
+
+### Bug Fixes
+
+* keep every note, mark every change, and show a page on its own ground ([#175](https://github.com/Abhijeet34/pointback/issues/175)) ([1186c2f](https://github.com/Abhijeet34/pointback/commit/1186c2f64ac2cf40841225e8b603dbe22c0c221e))
+* stop losing notes, and repair the review loop end to end ([#169](https://github.com/Abhijeet34/pointback/issues/169)) ([8cc2633](https://github.com/Abhijeet34/pointback/commit/8cc26331ba4d80f550aca76f5669b522a613b6d7))
+
+
+### Performance Improvements
+
+* **test:** run the browser suite as two halves side by side ([#170](https://github.com/Abhijeet34/pointback/issues/170)) ([6bf5762](https://github.com/Abhijeet34/pointback/commit/6bf57629fcc6456eac932076c1316ee778627beb))
+
 ## [0.1.8](https://github.com/Abhijeet34/pointback/compare/v0.1.7...v0.1.8) (2026-11-18)
 
 
