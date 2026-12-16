@@ -317,9 +317,15 @@ function alive(pid) {
 
 // A run that is killed, by a developer or by a runner ending a hung job, never reaches the launcher's
 // own cleanup, and a browser left behind held CPU and memory on a developer machine for 13 hours.
+// The question is whether the browser goes, not how soon: it took 0.2 s on an idle Mac and up to 12.2 s with
+// four busy processes to a core, 25 of 25 gone, so the default 10 s wait failed on a loaded machine alone.
+const KILLED_EXIT_MS = 60_000;
 test(
   "a browser whose test run is killed exits with it",
-  { skip: !executable && "no browser found", timeout: LAUNCH_BOUND_MS + MARGIN_MS },
+  {
+    skip: !executable && "no browser found",
+    timeout: LAUNCH_BOUND_MS + KILLED_EXIT_MS + MARGIN_MS,
+  },
   async () => {
     const temp = mkdtempSync(join(lab.dir, "holder-"));
     const holder = spawn(
@@ -341,6 +347,7 @@ test(
       holder.kill("SIGKILL");
       await until(() => !alive(pid), {
         what: `the browser ${pid} to exit after its run was killed`,
+        timeoutMs: KILLED_EXIT_MS,
       });
     } finally {
       holder.kill("SIGKILL");
