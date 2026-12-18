@@ -375,7 +375,7 @@ Each section below is the text `AGENTS.md` carried under the same heading before
 - The one required status check is `checks` in `.github/workflows/ci.yml`; anything worth blocking a merge becomes a job there, never a second required context.
 - `.gitleaks.toml`, `.githooks/pre-push`, `.githooks/commit-msg` and `.githooks/pre-commit` are copies of one canonical secret-scanning gate maintained outside this repository, in `Abhijeet34/gates` and shared across its siblings.
   Never hand-edit any of them: the `secrets` job in `ci.yml` calls gates' `shared-secret-scan.yml` pinned to a gates release commit, which pins the SHA-256 of each, so a drifted copy fails the required check and the fix is to re-sync from upstream.
-  The pinned v1 does not compare `.githooks/pre-commit` yet; a pin or lock at a gates commit that contains `437a109` does.
+  The scan compares `.githooks/pre-commit` too once `.github/gates.lock` names gates v10 or later.
   Never pin those digests locally: a local pin silently skips every fleet repin, and `test/pipeline.test.js` refuses one.
 - `.github/workflows/dependency-advisories.yml` calls gates' `shared-dependency-advisories.yml` pinned to a gates release commit, which fails on an open Dependabot alert; it is its own workflow, not a `checks` dependency, and its `vulnerability-alerts: read` is granted in the caller or the run ends in `startup_failure`.
 - `test/pipeline.test.js` pins the load-bearing lines of the workflows and rulesets, so a change that quietly unprotects something fails the gate.

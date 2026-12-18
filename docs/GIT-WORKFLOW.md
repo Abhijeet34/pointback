@@ -100,7 +100,7 @@ git config core.hooksPath .githooks
 CI is the backstop, not the gate: the `secrets` job in `ci.yml` calls `uses: Abhijeet34/gates/.github/workflows/shared-secret-scan.yml@<40-hex commit> # v1`, the same call every sibling makes, and reports as `secrets / secret scan`.
 It re-reads the full history weekly, because history does not change between runs but gitleaks' rule set does.
 The gitleaks version and the SHA-256 of both synced files are pinned in that shared workflow and nowhere in this repository, so a drifted copy fails the job, the fix is to re-sync from upstream, and a repin in `gates` reaches this repository with the next pin bump, with no other edit here.
-The v1 pin does not compare `.githooks/pre-commit` yet; a pin or lock at a gates commit that contains `437a109` does.
+The scan compares `.githooks/pre-commit` too once `.github/gates.lock` names gates v10 or later.
 `test/pipeline.test.js` refuses a local `CONFIG_SHA256`, `HOOK_SHA256` or `GITLEAKS_SHA256`, because a local pin is exactly how this repository once stayed on the old rules through a fleet repin.
 The call is pinned to the full commit of a gates release, as `sha_pinning_required` demands, and moves by a gates bump or a Dependabot pin PR.
 The branch ruleset requires only `checks`, so the job's name is free to change without a branch-protection edit.

@@ -8,11 +8,16 @@
 # `git -c commit.gpgsign=...` override counts), gpg.format is ssh, the
 # committer is not a bot (bots commit through the API, never with this
 # machine's key), and the signing key's public half is an sk- type, or no key
-# is configured and gpg.ssh.defaultKeyCommand will pick one at signing time
-# (the selector that chooses YubiKey 1 or 2 by the attached device). It reads
-# the .pub file or a key:: literal, never a private key, and the probe lists
-# USB devices without opening one, so it never asks for a touch. Any Yubico
-# device counts as present: YubiKey 2 is a full fallback for YubiKey 1.
+# is configured and gpg.ssh.defaultKeyCommand will pick one at signing time.
+# The owner's signing does not use defaultKeyCommand: user.signingkey names
+# YubiKey 1's .pub and gpg.ssh.program (~/.ssh/git-sign-yubikey) swaps in
+# whichever of YubiKey 1 or 2 is attached, matched by serial, so that sk- key
+# stands for both.
+#
+# It reads the .pub file or a key:: literal, never a private key, and the
+# probe lists USB devices without opening one, so it never asks for a touch.
+# Any Yubico device counts as present: YubiKey 2 is a full fallback for
+# YubiKey 1.
 #
 # Covered: git commit, git commit --amend, and the reword and edit stops of
 # git rebase -i. Not covered, because git runs no pre-commit for them: the
